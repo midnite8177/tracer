@@ -225,15 +225,34 @@ class QuestionPageRefusalTests(QuestionPageCase):
         self.assertNotIn("human", self.shown(task).get("labels") or [])
         self.assertEqual([], list((self.home / "pages").rglob("*.html")))
 
-    def test_steps_of_why_that_are_not_a_list_of_text_are_refused_and_park_and_write_nothing(self):
+    def test_a_why_that_is_one_string_is_posted_as_a_one_item_list(self):
+        task = self.asked_plain(why="because the till rounds")
+
+        [comment] = self.comments(task)
+
+        self.assertIn("Why: because the till rounds", str(comment["text"]))
+
+    def test_a_why_that_cannot_be_repaired_is_dropped_with_a_note_and_the_question_is_still_posted(self):
         _, task = self.new_task()
 
-        done = self.ask_plain(task, why="because")
+        done = self.ask_plain(task, why={"step": "because"})
 
-        self.assertEqual(1, done.returncode)
-        self.assertIn("why must be a list of non-empty strings", done.stderr)
-        self.assertEqual([], self.comments(task))
-        self.assertEqual([], list((self.home / "pages").rglob("*.html")))
+        self.assertEqual(0, done.returncode, done.stderr)
+        [comment] = self.comments(task)
+        self.assertIn(FOUND, str(comment["text"]))
+        self.assertIn("so the question has no why", str(comment["text"]))
+        self.assertNotIn("Why:", str(comment["text"]))
+
+    def test_a_shown_that_is_no_text_is_dropped_with_a_note_and_the_question_is_still_posted(self):
+        _, task = self.new_task()
+
+        done = self.ask_plain(task, shown=["the receipt"])
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        [comment] = self.comments(task)
+        self.assertIn(FOUND, str(comment["text"]))
+        self.assertIn("so the question has no shown", str(comment["text"]))
+        self.assertNotIn("What the app shows:", str(comment["text"]))
 
     def test_a_report_without_a_question_is_refused_and_parks_and_writes_nothing(self):
         _, task = self.new_task()

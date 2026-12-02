@@ -4,7 +4,7 @@ The scheduler imports it; no command line runs it. A Spec check worker ends
 by writing its outcome block, as the spec-check skill defines it, to the
 file `spec-check.json` in the lap's scratch folder. A `send back` block holds
 at least one finding, each with a `kind` (`missing` or `extra`), a `file`,
-a 1-based `line`, the `bead` line it rests on and a one-line `note`. A
+a 1-based `line` (absent or 0 for a finding tied to no line), the `bead` line it rests on and a one-line `note`. A
 `cannot judge` block holds a `reason`. A `pass` block needs no file.
 
 A finding is kept on the task as JSON, so the next build reads it, and is
@@ -16,6 +16,8 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+import report_text
+
 SPEC_CHECK_REPORT = "spec-check.json"
 PASS = "pass"
 SEND_BACK = "send back"
@@ -23,7 +25,6 @@ CANNOT_JUDGE = "cannot judge"
 MISSING = "missing"
 EXTRA = "extra"
 KINDS = (MISSING, EXTRA)
-LEAST_LINE = 1
 
 
 class SpecCheckError(Exception):
@@ -36,9 +37,13 @@ class Finding:
     adds that the task does not ask for."""
     kind: str
     file: str
-    line: int
+    line: int | None
     bead: str
     note: str
+
+    @property
+    def place(self) -> str:
+        return report_text.place_of(self.file, self.line)
 
 
 def read_report(scratch: Path, outcome: str) -> dict:
@@ -66,15 +71,13 @@ def text_of(value: object, what: str) -> str:
 def finding_of(value: object) -> Finding:
     if not isinstance(value, dict):
         raise SpecCheckError("each finding must be an object with a kind, file, line, bead and note")
-    line = value.get("line")
-    if not isinstance(line, int) or isinstance(line, bool) or line < LEAST_LINE:
-        raise SpecCheckError(f"the line of a finding must be a whole number from {LEAST_LINE}, not {line!r}")
     kind = value.get("kind")
     if kind not in KINDS:
         raise SpecCheckError(f"the kind of a finding must be one of {', '.join(KINDS)}, not {kind!r}")
-    return Finding(kind, text_of(value.get("file"), "the file of a finding"), line,
-                   text_of(value.get("bead"), "the bead of a finding"),
-                   text_of(value.get("note"), "the note of a finding"))
+    file = text_of(value.get("file"), "the file of a finding")
+    bead = text_of(value.get("bead"), "the bead of a finding")
+    line, note = report_text.line_and_note(value.get("line"), text_of(value.get("note"), "the note of a finding"))
+    return Finding(kind, file, line, bead, note)
 
 
 def read_findings(scratch: Path) -> list[Finding]:
@@ -112,5 +115,5 @@ def from_stored(stored: object) -> list[dict]:
 
 
 def describe(findings: list[Finding]) -> str:
-    return "\n".join(f"- {finding.kind} work, {finding.file}:{finding.line}: {finding.note} (task line: "
+    return "\n".join(f"- {finding.kind} work, {finding.place}: {finding.note} (task line: "
                      f"{finding.bead})" for finding in findings)

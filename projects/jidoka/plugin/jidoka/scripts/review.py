@@ -54,7 +54,7 @@ from epic_branch import required_head
 from epic_task import file_outside
 from pass_support import (MAIN_BRANCH, Committed, PassError, Stage, StageToRun, accepts_any_change, epic_files,
                           every_file, worktree_at)
-from report_text import ReportError, listed_report, located_texts
+from report_text import ReportError, listed_report, located_texts, place_of
 from settings_reader import Settings
 from worktrees import remove_worktree, stage_worktree
 
@@ -95,11 +95,15 @@ class Finding:
     """One thing a review lane found at a line of a file, with how much work its fix is and how sure the lane is."""
     lane: str
     file: str
-    line: int
+    line: int | None
     title: str
     note: str
     size: str
     confidence: str
+
+    @property
+    def place(self) -> str:
+        return place_of(self.file, self.line)
 
     @property
     def is_unsure(self) -> bool:
@@ -212,7 +216,7 @@ def stored_findings(shown: dict, key: str) -> list[Finding]:
 def low_confidence_lines(shown: dict) -> list[str]:
     """The gate comment's list of the review findings of low confidence, which no fix touched, or no line when
     none."""
-    rows = [f"- {each.lane}, {each.file}:{each.line}: {each.title}. {each.note}"
+    rows = [f"- {each.lane}, {each.place}: {each.title}. {each.note}"
             for each in stored_findings(shown, LOW_KEY)]
     if not rows:
         return []
@@ -317,7 +321,7 @@ def task_title(finding: Finding) -> str:
 def task_description(epic: str, finding: Finding) -> str:
     return "\n".join(["## What", "",
                       f"The {finding.lane} lane of the review of the epic {epic} found this at "
-                      f"{finding.file}:{finding.line}, and sized it large, with {finding.confidence} confidence, so it "
+                      f"{finding.place}, and sized it large, with {finding.confidence} confidence, so it "
                       "was filed outside the epic:", "", f"{finding.title}: {finding.note}", "",
                       "## Demo", "", f"The code in {finding.file} no longer has this problem, and the tests that "
                       "reach it pass.", "", "## Seams", "", f"The code in {finding.file}, through the tests that "
@@ -340,7 +344,7 @@ def review_comment(owed: ReviewToRun, findings: list[Finding], fixes: list[Findi
     lines = [f"Review of {owed.base}..{owed.head} over {len(owed.files)} files: {len(findings)} findings, "
              f"{len(fixes)} for the fix worker, {len(large)} large filed outside the epic, {len(unsure)} of low "
              "confidence for the gate."]
-    lines += [f"- {each.lane}, {each.size}, {each.confidence}: {each.file}:{each.line} {each.title}"
+    lines += [f"- {each.lane}, {each.size}, {each.confidence}: {each.place} {each.title}"
               for each in findings]
     return "\n".join(lines)
 

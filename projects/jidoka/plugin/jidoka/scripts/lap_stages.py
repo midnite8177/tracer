@@ -13,9 +13,9 @@ The outcomes of a worker's stage, for a task on the simple track, whose lap star
              no changes makes no commit. It runs that app's targeted tests with that filter, through
              targeted_tests.py, on the lap's head rebased onto the epic branch, and again after a fresh rebase when
              the epic branch moved during the run. A pass runs the acceptance specs the task makes pass, on the app the
-             task records for them, green on that head, and records the run for the gate (spec_runs.py); a spec that is not green is a try. A pass of both
-             goes to the merge gate, merge_gate.py. When the gate finds
-             the epic branch moved since the run, the tests run again, and that is not a try. A `done` also files the
+             task records for them, green on that head, and records the run for the gate (spec_runs.py); a spec that
+             is not green is a try. A pass of both goes to the merge gate, merge_gate.py. When the gate finds the
+             epic branch moved since the run, the tests run again, and that is not a try. A `done` also files the
              discovered work placed `epic` and `outside` before it commits, and a `blocks` finding on a `done` is a
              try. It posts the assumptions and public API changes in the `build-notes.json` the build left in the
              scratch folder on the task before it commits, as build_notes.py describes, and an unusable report is a
@@ -29,6 +29,11 @@ The outcomes of a worker's stage, for a task on the simple track, whose lap star
   question   the worker needs a decision. The worker left a question report in the lap's scratch folder, and park.py
              posts it on the task and parks the task. The lap keeps its tries, and its slot and area are free for the
              next ready task. A missing or unusable report is a try instead.
+  no change  the build found that its task needs no change. The worker left a reason in `no-change.json` in the lap's
+             scratch folder, no_change.py reads it, and no_change_needed closes the task with it, records the lap's
+             stage as `no change` and clears the lap's worktree and branch away as a merge does. No try is counted,
+             and the epic goes on. A missing or
+             unusable report, or a lap that holds work, is a try instead. Only the build takes it.
   blocked    the worker cannot finish without work it discovered. It left a discovered-work report in the lap's
              scratch folder, and discovered.py files each finding, linked discovered-from to the task, and ends the
              lap blocked. A missing or unusable report, or one with no `blocks` finding, is a try instead.
@@ -62,14 +67,18 @@ A task on the full track has more stages: the research brief (`research`), the b
              is missing or unusable is a try of the Spec check. Any `done` there is refused.
 
 Newer work on the epic branch calls the merge worker instead of counting a try: a conflict while rebasing the lap onto
-the epic branch, naming the files, or targeted tests that fail on a lap the rebase brought newer work into. The lap
+the epic branch, naming the files, whether the rebase is the one before the targeted tests or the one that opens the
+lap, or targeted tests that fail on a lap the rebase brought newer work into. The lap
 goes to the stage `merge` with a comment, its tries unchanged, and `lap.mergewhy` and `lap.mergebase` (the epic
 branch's head then) in the task's metadata. The merge worker rebases the lap onto the epic branch in the lap's
-worktree, resolves the conflicts, and fixes what the merge broke. A report on a lap at the merge takes the outcomes of
-the build, with these differences. `done` means the worker reconciled the lap: a worktree left in the middle of a
-rebase, or a lap head that lacks `lap.mergebase`, is a merge try; otherwise the scheduler folds what the worker left
-into the lap's own commit and runs the targeted tests and the merge gate as for a build, and a conflict or red tests
-that newer work causes again call the merge worker, with no try. `failed` is a merge try. A merge try raises
+worktree, resolves the conflicts, and fixes what the merge broke. The call records in `lap.mergethen` where the lap
+goes once the worker reconciled it: the targeted tests for a lap whose build had finished, the build for a lap that
+opened at the merge, whose build never finished. A report on a lap at the merge takes the outcomes of the build, with
+these differences. `done` means the worker reconciled the lap: a worktree left in the middle of a rebase, or a lap
+head that lacks `lap.mergebase`, is a merge try. Otherwise a lap that goes to the targeted tests has what the worker
+left folded into its own commit and runs the targeted tests and the merge gate as for a build, and a conflict or red
+tests that newer work causes again call the merge worker, with no try; a lap that goes to the build is sent there with
+no try, and the build reads the answer to its question and finishes the task. `failed` is a merge try. A merge try raises
 `lap.mergetries` by one and calls the merge worker again; the one that reaches caps.MERGE_TRY_CAP parks the task.
 """
 from __future__ import annotations
@@ -86,6 +95,7 @@ import discovered
 import holdouts
 import lap_record
 import merge_gate
+import no_change
 import park
 import run_specs
 import settings_reader
@@ -95,9 +105,10 @@ import spec_runs
 import specs
 import t3_stage
 import targeted_tests
-from commands import HUMAN_LABEL, CommandError, capture, env_as_factory, read_bead, run
+from commands import (HUMAN_LABEL, SCRATCH_FOLDER, CommandError, capture, env_as_factory, metadata_of, read_bead, run,
+                      set_metadata)
 from epic_branch import EpicBranchMoved, branch_head, checked_out_branch
-from lap_outcomes import BLOCKED, DONE, SchedulerError
+from lap_outcomes import BLOCKED, DONE, NO_CHANGE, SchedulerError
 from lap_record import APP_CHECK, BRIEF_PREFIX, BUILD, FULL_TRACK, INTERRUPTED, MERGE, SPEC_CHECK, Lap, words
 from land import merge_locked
 from worktrees import stage_without_scratch
@@ -105,6 +116,10 @@ from worktrees import stage_without_scratch
 RESEARCH_BRIEF = "research-brief.md"
 UNCOMMITTED_WORK = "The uncommitted work of the lap, carried through its rebase"
 INTERRUPTED_PREFIX = "Interrupted: "
+NO_CHANGE_CLOSE_PREFIX = "No change needed: "
+MERGE_THEN_KEY = "lap.mergethen"
+THEN_TESTS = "tests"
+THEN_BUILD = BUILD
 TEST_FAILURES_TO_MOVE = 2
 
 
@@ -179,6 +194,28 @@ def block(lap: Lap, epic: str, main_tree: Path) -> list[Lap]:
     discovered.block(lap.task, lap.tries, [item for item in filed if item.finding.placement == discovered.BLOCKS],
                      lap.worktree, lap.branch, main_tree)
     discovered.clear_report(lap.scratch)
+    return []
+
+
+def no_change_needed(lap: Lap, context: GateContext) -> list[Lap]:
+    """Closes the task of a build whose worker found nothing to change, with the reason the worker left, and clears the
+    lap away as a merge does. The lap ends at the stage `no change`. No try is counted.
+
+    A report that is missing or unusable counts a try of the build, and so does a lap that holds work, uncommitted or
+    a commit the epic branch lacks, because closing the task would throw that work away.
+    """
+    try:
+        reason = no_change.read_reason(lap.scratch)
+    except no_change.NoChangeError as error:
+        return count_try(lap, context.epic, f"the no change report cannot be used: {error}", context.main_tree)
+    if lap_holds_work(lap, context.epic_branch):
+        return count_try(lap, context.epic, "the build reported that its task needs no change, but its lap holds "
+                                            "work. Revert it, or end done", context.main_tree)
+    failed = merge_gate.close_task(merge_gate.LapToMerge(lap.task, lap.branch, lap.worktree, context.epic_branch),
+                                   f"{NO_CHANGE_CLOSE_PREFIX}{reason}", lap_record.entering(lap, NO_CHANGE)[1],
+                                   context.main_tree)
+    for step in failed:
+        print(f"scheduler: closing {lap.task}: {step}", file=sys.stderr)
     return []
 
 
@@ -365,6 +402,23 @@ def spec_check_passed(lap: Lap, context: GateContext) -> list[Lap]:
     return through_the_gate(building, context)
 
 
+def lap_own_commits(lap: Lap, epic_branch: str) -> list[str]:
+    """The commits the lap's head holds that the epic branch lacks."""
+    return merge_gate.own_commits(f"refs/heads/{epic_branch}", "HEAD", lap.worktree)
+
+
+def holds_uncommitted_work(lap: Lap) -> bool:
+    """True when the lap's worktree differs from its head outside the scratch folder. It only looks; stage_work is the
+    call that stages."""
+    return bool(run(["git", "status", "--porcelain", "--untracked-files=all", "--", ".", f":(exclude){SCRATCH_FOLDER}"],
+                    lap.worktree, None).strip())
+
+
+def lap_holds_work(lap: Lap, epic_branch: str) -> bool:
+    """True when the lap holds work, a commit the epic branch lacks or a change its worktree has not committed."""
+    return bool(lap_own_commits(lap, epic_branch)) or holds_uncommitted_work(lap)
+
+
 def stage_work(lap: Lap) -> bool:
     """Stages everything a worker left in the lap's worktree outside the scratch folder; True when any change is
     staged."""
@@ -377,13 +431,13 @@ def commit_build(lap: Lap) -> None:
         run(["git", "commit", "--quiet", "--message", lap.title], lap.worktree, env_as_factory())
 
 
-def commit_reconciliation(lap: Lap, epic_branch: str) -> None:
-    """Folds what the merge worker left into the lap's own commit, so the epic branch keeps one commit per task.
+def commit_left_behind_work(lap: Lap, epic_branch: str) -> None:
+    """Folds the uncommitted work of the lap's worktree into the lap's own commit, whether the merge worker or an
+    earlier worker left it, so the epic branch keeps one commit per task and a rebase starts from a clean worktree.
 
     A lap with no commit of its own gets a commit under the task's title instead.
     """
-    own = run(["git", "rev-list", f"refs/heads/{epic_branch}..HEAD"], lap.worktree, None).split()
-    if not own:
+    if not lap_own_commits(lap, epic_branch):
         commit_build(lap)
     elif stage_work(lap):
         run(["git", "commit", "--quiet", "--amend", "--no-edit"], lap.worktree, env_as_factory())
@@ -449,18 +503,26 @@ def count_merge_try(lap: Lap, epic: str, why: str, main_tree: Path) -> list[Lap]
     return [] if parked else [counted]
 
 
-def call_merge_worker(lap: Lap, epic_branch: str, why: str, main_tree: Path) -> list[Lap]:
+def call_merge_worker(lap: Lap, epic_branch: str, why: str, then: str, main_tree: Path) -> list[Lap]:
     """Sends the lap to the merge worker, which reconciles it with newer work on the epic branch. No try is counted.
 
-    The lap records the epic branch's head as of the call, which a reconciled lap must hold.
+    The lap records the epic branch's head as of the call, which a reconciled lap must hold, and `then`, where the lap
+    goes once the merge worker reconciled it: THEN_TESTS for a lap whose build finished, THEN_BUILD for a lap that
+    opened at the merge and whose build has yet to finish.
     """
     base = branch_head(epic_branch, main_tree) or ""
     env = env_as_factory()
     called, arguments = lap_record.calling_merge_worker(lap, why, base)
     run(["bd", "comment", lap.task, f"Merge worker called: {why}. The lap goes to the {MERGE} stage and no try is "
                                     "counted."], main_tree, env)
-    run(["bd", "update", lap.task, *arguments], main_tree, env)
+    run(["bd", "update", lap.task, *arguments, *set_metadata((MERGE_THEN_KEY, then))], main_tree, env)
     return [called]
+
+
+def merge_goes_on_to(lap: Lap, main_tree: Path) -> str:
+    """Where the lap goes after its merge worker, as the call recorded it; the targeted tests for a lap that records
+    none."""
+    return str(metadata_of(read_bead(lap.task, main_tree)).get(MERGE_THEN_KEY) or THEN_TESTS)
 
 
 def brings_newer_work(lap: Lap, epic_branch: str, main_tree: Path) -> bool:
@@ -471,8 +533,10 @@ def brings_newer_work(lap: Lap, epic_branch: str, main_tree: Path) -> bool:
 
 
 def reconciled(lap: Lap, context: GateContext) -> list[Lap]:
-    """Takes the merge worker's done. Its work joins the lap's commit and the lap goes through the targeted tests and
-    the gate again."""
+    """Takes the merge worker's done, and sends the lap where its call recorded. A lap whose build finished has the
+    merge worker's work join its commit and goes through the targeted tests and the gate again. A lap that opened at the
+    merge never finished its build, so it goes back to the build, which reads the answer to its question and finishes
+    the task."""
     if rebase_unfinished(lap):
         return count_merge_try(lap, context.epic, "the merge worker left the rebase unfinished", context.main_tree)
     lap_head = branch_head(lap.branch, context.main_tree)
@@ -481,7 +545,12 @@ def reconciled(lap: Lap, context: GateContext) -> list[Lap]:
         return count_merge_try(lap, context.epic, f"the lap does not hold {context.epic_branch} at "
                                                   f"{lap.merge_base}, so the merge worker reconciled nothing",
                                context.main_tree)
-    commit_reconciliation(lap, context.epic_branch)
+    if merge_goes_on_to(lap, context.main_tree) == THEN_BUILD:
+        run(["bd", "comment", lap.task, f"The merge worker reconciled the lap with {context.epic_branch}. The lap goes "
+                                        f"back to the {BUILD}, which has yet to finish the task."], context.main_tree,
+            env_as_factory())
+        return [enter_stage(lap, BUILD, context.main_tree)]
+    commit_left_behind_work(lap, context.epic_branch)
     return through_the_tests(lap, context)
 
 
@@ -545,7 +614,8 @@ def targeted_run_sends_away(lap: Lap, context: GateContext) -> list[Lap] | None:
                                                    context.home, env_as_factory())
     except targeted_tests.MergeConflict as conflict:
         return call_merge_worker(lap, context.epic_branch, f"rebasing the lap onto {context.epic_branch} conflicts "
-                                                           f"in {', '.join(conflict.files)}", context.main_tree)
+                                                           f"in {', '.join(conflict.files)}", THEN_TESTS,
+                                 context.main_tree)
     except targeted_tests.FilterRefused as refused:
         return count_try(lap, context.epic, f"the filter needs fixing: {refused}", context.main_tree)
     except targeted_tests.TestRunError as error:
@@ -554,7 +624,7 @@ def targeted_run_sends_away(lap: Lap, context: GateContext) -> list[Lap] | None:
         why = f"the targeted tests failed with exit code {tested.exit_code}"
         if newer_work:
             return call_merge_worker(lap, context.epic_branch,
-                                     f"{why} once newer work on {context.epic_branch} was merged in",
+                                     f"{why} once newer work on {context.epic_branch} was merged in", THEN_TESTS,
                                      context.main_tree)
         return count_red_tests(lap, context.epic, why, context.main_tree)
     unsettled = green_run_sends_away(lap, context)

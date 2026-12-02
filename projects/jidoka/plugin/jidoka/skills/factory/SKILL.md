@@ -109,7 +109,8 @@ track's stages, which the scheduler calls for in order.
 | fix | the pass | standard |
 
 The merge stage runs only when newer work on the epic branch conflicts with
-a lap or breaks its tests; the scheduler calls it, never the manager. A
+a lap, including the rebase that opens it, or breaks its tests; the
+scheduler calls it, never the manager. A
 build action's `track` says which tier its build runs on.
 
 Run `bench.py route <tier>` once for each tier you use. It prints the route
@@ -253,7 +254,8 @@ the printed route, native Sonnet, with the prompt of a native batch.
      stands, with its commits, and takes the answer as the decision. When a
      comment asks something back instead of deciding, the worker answers it
      in the `question` and `found` of a new question report and ends with the question
-     outcome, so the task parks again;
+     outcome, so the task parks again. When the answer says the task needs
+     no change, the worker ends with the no change outcome, as below;
    - the paths of `<skill folder>/../tdd/SKILL.md` and
      `<skill folder>/../unslop/SKILL.md`, absolute, to read before
      writing code, `<skill folder>/../explain/SKILL.md`, absolute, to
@@ -314,6 +316,12 @@ the printed route, native Sonnet, with the prompt of a native batch.
      comma or a space select no tests, and the scheduler counts that as
      a try. Or
      `{"outcome": "failed", "why": "<one line>"}`. Or
+     `{"outcome": "no change"}`, when the task needs no change, after
+     writing `no-change.json` in the scratch folder, a JSON object with
+     `reason`, one sentence that becomes the task's close reason. The
+     worker reverts any work it started, because the scheduler closes the
+     task and clears the lap away, and a lap that still holds work, or a
+     report with no reason, is a try. Or
      `{"outcome": "question"}`, after writing the question report to
      `question.json` in the scratch folder. The report is a JSON object
      with `question`, the question in one sentence, which the page shows
@@ -416,7 +424,8 @@ the printed route, native Sonnet, with the prompt of a native batch.
    line (left out on an Antigravity route), the task, the paths, the apps and
    the limits, except for these:
    - the action's `reason` and the epic branch, the top-level `branch`, in
-     place of an answer;
+     place of an answer: a task's answer reaches the build the lap goes
+     back to once the merge worker reported `done`;
    - its job: newer work on the epic branch conflicts with the lap or broke
      its tests. In the worktree, it runs `git rebase <epic branch>`,
      resolves every conflict so that both laps' intent holds, runs
@@ -428,7 +437,8 @@ the printed route, native Sonnet, with the prompt of a native batch.
      no other option, and no `--exec`, `-i` or `--output`. It leaves the
      worktree on the lap branch, never in the middle of a rebase, and it
      commits nothing more: the scheduler folds its fixes into the lap's
-     commit. When a rebase is already in progress, it runs
+     commit, or, for a lap that opened at the merge, sends the lap back to
+     the build. When a rebase is already in progress, it runs
      `git rebase --abort` first;
    - no notes: the scheduler posts none of a merge worker's;
    - the same ending: `done` with the app and the filter that run the
@@ -952,6 +962,8 @@ the printed route, native Sonnet, with the prompt of a native batch.
      outcome, `pass`, `"send back"` or `"cannot judge"`. Never `done`;
    - its reply ends with a question block: `question`;
    - its reply ends with a blocked block: `blocked`;
+   - a build worker's reply ends with a no change block: `"no change"`. The
+     scheduler reads the reason from the worker's `no-change.json`;
    - its reply ends with a failed block: `failed --why "<why>"`, with the
      block's `why` in double quotes, so that the try and the park name the
      worker's reason. Take any `$`, backtick, `"` or `\` out of the why

@@ -103,7 +103,7 @@ block.
   finding. A diff that does its bead's job, and only that, passes.
 - Each finding has five fields. `kind` is `missing` or `extra`. `file`
   is a path from the repo root. `line` is a 1-based line number in that
-  file at `HEAD`. `bead` is the quoted spec line, or `none`. `note` is
+  file at `HEAD`; write 0 for a finding tied to no line. `bead` is the quoted spec line, or `none`. `note` is
   one line.
 - `cannot judge` has an empty `findings` list and a `reason` field of
   one line. `reason` appears with no other outcome.

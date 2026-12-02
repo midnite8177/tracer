@@ -79,9 +79,11 @@ _Avoid_: Template, profile, mode
 **Lap**:
 One task's trip through the factory, from the start of its build to its
 merge into the epic branch, retries included. It ends merged, which closes
-the task; parked, waiting on the human; blocked, waiting on another task in
-the epic; or interrupted, when the factory stopped or paused under it. A task that
-did not merge gets a new lap that starts from the work left behind.
+the task; closed with nothing merged, when its build found that the task
+needs no change; parked, waiting on the human; blocked, waiting on another
+task in the epic; or interrupted, when the factory stopped or paused under
+it. A task that did not close gets a new lap that starts from the work left
+behind.
 _Avoid_: Run, attempt, iteration, loop
 
 **Parked**:
@@ -173,10 +175,12 @@ _Avoid_: Review, spec review
 **Merge worker**:
 The worker a lap gets when newer work on the epic branch conflicts with
 its own or breaks its tests, and which reconciles the two in the lap's
-workspace. Validation gets one too, when the merge of main into the epic
-branch conflicts because another epic landed on the same lines: it merges
-main in the validation worktree, and validation runs again on the merged
-head.
+workspace. A lap that opens on work left behind, and cannot rebase onto
+the epic branch, opens at the merge worker too, and goes back to the build
+once the merge worker reconciled it, because its build never finished.
+Validation gets one as well, when the merge of main into the epic branch
+conflicts because another epic landed on the same lines: it merges main in
+the validation worktree, and validation runs again on the merged head.
 _Avoid_: Merge agent, conflict resolver
 
 **Merge gate**:
@@ -620,7 +624,9 @@ _Avoid_: Orchestrator, dispatcher, engine, conductor
 **Outcome**:
 How a worker's stage ended, as the manager reports it to the scheduler,
 from a fixed set. A build ends done, failed or cut off. Done names the
-app and the filter of the build's targeted tests. A research brief ends
+app and the filter of the build's targeted tests. A build also ends no
+change when its task needs none, with its reason in the scratch folder; the
+task closes with that reason and no try is counted. A research brief ends
 done with the brief in the scratch folder, an app check ends done with its
 report in the scratch folder, and a Spec check ends pass,
 send back with its findings, or cannot judge.
@@ -629,8 +635,9 @@ _Avoid_: Result, status, verdict
 **Try**:
 One failed go at a lap's stage, which counts toward the stage's cap. A
 failed build, red targeted tests, a filter the targeted tests refuse and
-a lap with no commit the epic branch lacks are each a try of the build,
-and the third parks the task. A merge worker that fails, leaves its
+a lap with no commit the epic branch lacks, unless its build ended no
+change, are each a try of the build, and the third parks the task. A merge
+worker that fails, leaves its
 rebase unfinished, leaves the lap without the epic branch's head or leaves
 tests red is a try of the merge, and the second parks the task. A validation
 merge worker that fails, or reports done with no finished merge, is a try
@@ -911,6 +918,10 @@ look at the conflicts. A stage-scoped entry says what
 may follow its words, so `git rebase` never takes `--exec` and `git grep` never
 takes `-O`, alone or in a bundle. The repo's list
 is the repo settings' worker commands and each app's test command. A lap
+worker may also run a script that the epic branch added since main, by its
+path in the worktree, directly when the file is executable and through the
+interpreter its extension names; a script the lap itself added, or one
+outside the worktree, is judged by the lists alone. A lap
 worker may run a listed command behind plain assignments of variables that the
 repo settings' `slot_use` names, by the rule the app process script applies to
 `--env`, so never one that changes how a program is found or loaded. A delete

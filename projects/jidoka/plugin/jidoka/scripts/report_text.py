@@ -9,6 +9,7 @@ TITLE_LIMIT = 80
 OUTPUT_TAIL_LINES = 40
 TEXT_FIELDS = ("file", "title", "note")
 LEAST_LINE = 1
+NO_LINE = 0
 
 
 class ReportError(Exception):
@@ -49,11 +50,32 @@ def parsed_report(path: Path, what: str, error: type[Exception]) -> object:
         raise error(f"{what} is not JSON: {cause}") from cause
 
 
-def located_texts(value: object, where: str, shape: str) -> tuple[dict[str, str], int]:
-    """The file, title and note, trimmed, and the line of one finding in a report.
+def place_of(file: str, line: int | None) -> str:
+    """The place a finding names: the file, and the line after a colon when it has one."""
+    return file if line is None else f"{file}:{line}"
+
+
+def line_and_note(value: object, note: str) -> tuple[int | None, str]:
+    """The line a finding names, and its note, which says so when the line was dropped.
+
+    A line that is absent, null or 0 is a finding tied to no line, such as one about a commit subject; the note stays
+    as it was. Any other value that is no whole number from LEAST_LINE is dropped, and a sentence is added to the note.
+    """
+    whole = isinstance(value, int) and not isinstance(value, bool)
+    if value is None or (whole and value == NO_LINE):
+        return None, note
+    if whole and value >= LEAST_LINE:
+        return value, note
+    return None, (f"{note} (The report gave the line {value!r}, which is no line number from {LEAST_LINE}, so the "
+                  "finding has no line.)")
+
+
+def located_texts(value: object, where: str, shape: str) -> tuple[dict[str, str], int | None]:
+    """The file, title and note, trimmed, and the line of one finding in a report; the line is None for a finding tied
+    to no line.
 
     `where` names the finding in a refusal, and `shape` lists the fields its object must hold. A finding that lacks
-    one raises ReportError.
+    a file, title or note raises ReportError.
     """
     if not isinstance(value, dict):
         raise ReportError(f"{where} must be an object with {shape}")
@@ -63,7 +85,5 @@ def located_texts(value: object, where: str, shape: str) -> tuple[dict[str, str]
         if not isinstance(text, str) or not text.strip():
             raise ReportError(f"{where} must name its {field}")
         texts[field] = text.strip()
-    line = value.get("line")
-    if not isinstance(line, int) or isinstance(line, bool) or line < LEAST_LINE:
-        raise ReportError(f"the line of {where} must be a whole number from {LEAST_LINE}, not {line!r}")
+    line, texts["note"] = line_and_note(value.get("line"), texts["note"])
     return texts, line

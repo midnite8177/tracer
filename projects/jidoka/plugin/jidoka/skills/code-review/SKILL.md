@@ -30,7 +30,8 @@ and a confidence:
 
 Write the lane's findings to the report as a JSON list of `{"file", "line",
 "title", "note", "size", "confidence"}`, where `title` is the smell or rule
-and `note` says what it looks like here and the fix. Write `[]` when the lane
+and `note` says what it looks like here and the fix. A finding tied to no line, such as one about a commit subject,
+has `line` 0. Write `[]` when the lane
 finds nothing. Change no other file, and end with the count of findings.
 
 The **Design** lane differs. The factory runs it on an epic's first review

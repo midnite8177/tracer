@@ -1,9 +1,11 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from typing import Callable
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -146,6 +148,113 @@ class LapListsTests(test_scheduler.SchedulerCase):
 
         self.assertIn({"command": "git rebase --abort", "then": "nothing"}, mid_rebase)
         self.assertIn({"command": f"git rebase {lap.epic_branch}", "then": "nothing"}, mid_rebase)
+
+    def epic_adds(self, lap: test_scheduler.OpenLap, name: str, write: Callable[[Path], None]) -> None:
+        """Commits what `write` makes at the path on the epic branch, as an earlier task's merge would, and brings it
+        into the lap's worktree."""
+        tree = self.root / f"epic-tree-{name.replace('/', '-')}"
+        test_scheduler.git(self.repo, "worktree", "add", "-q", str(tree), lap.epic_branch)
+        path = tree / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write(path)
+        fixture.git_commit_all(tree, f"Add {name}")
+        test_scheduler.git(self.repo, "worktree", "remove", "--force", str(tree))
+        test_scheduler.git(lap.worktree, "merge", "-q", lap.epic_branch)
+
+    def epic_adds_text(self, lap: test_scheduler.OpenLap, name: str, text: str, executable: bool) -> None:
+        def write(path: Path) -> None:
+            path.write_text(text, encoding="utf-8")
+            if executable:
+                path.chmod(0o755)
+
+        self.epic_adds(lap, name, write)
+
+    def test_a_lap_worker_may_run_a_script_the_epic_branch_added_by_its_path_in_the_worktree(self):
+        lap = self.open_one_lap()
+        self.epic_adds_text(lap, "tools/seed.sh", "#!/bin/sh\n", executable=True)
+        self.epic_adds_text(lap, "tools/check.py", "print(1)\n", executable=False)
+        worktree = lap.worktree.resolve()
+
+        printed = self.printed("lap", lap.worktree)
+
+        def spelled(*programs: str, path: str) -> list[str]:
+            return [f"{program}{where}" for program in programs for where in (path, f"./{path}", f"{worktree}/{path}")]
+
+        self.assertEqual(
+            [*spelled("python3 ", "python ", path="tools/check.py"),
+             *spelled("", "sh ", "bash ", path="tools/seed.sh")],
+            [entry for entry in printed if "tools/" in entry])
+
+    def test_a_script_the_lap_added_itself_gets_no_entry(self):
+        lap = self.open_one_lap()
+        self.commit_in(lap.worktree, "tools/mine.sh", "#!/bin/sh\n")
+
+        printed = self.printed("lap", lap.worktree)
+
+        self.assertEqual([], [entry for entry in printed if "tools/" in entry])
+
+    def test_a_file_the_epic_added_that_is_no_script_or_is_a_link_gets_no_entry(self):
+        lap = self.open_one_lap()
+        self.epic_adds_text(lap, "docs/notes.txt", "notes\n", executable=False)
+        self.epic_adds(lap, "tools/link.sh", lambda path: path.symlink_to("/bin/sh"))
+
+        printed = self.printed("lap", lap.worktree)
+
+        self.assertEqual([], [entry for entry in printed if "notes.txt" in entry or "link.sh" in entry])
+
+    def test_a_script_the_epic_added_that_the_lap_changed_gets_no_entry(self):
+        lap = self.open_one_lap()
+        self.epic_adds_text(lap, "tools/seed.sh", "#!/bin/sh\n", executable=True)
+        self.epic_adds_text(lap, "tools/check.py", "print(1)\n", executable=False)
+        (lap.worktree / "tools" / "seed.sh").write_text("#!/bin/sh\necho changed\n", encoding="utf-8")
+
+        printed = self.printed("lap", lap.worktree)
+
+        self.assertEqual([], [entry for entry in printed if "seed.sh" in entry])
+        self.assertIn("python3 tools/check.py", printed)
+
+    def test_a_script_the_epic_added_that_the_worktree_reaches_through_a_link_to_another_folder_gets_no_entry(self):
+        lap = self.open_one_lap()
+        self.epic_adds_text(lap, "tools/seed.sh", "#!/bin/sh\n", executable=True)
+        outside = self.root / "outside-tools"
+        shutil.copytree(lap.worktree / "tools", outside)
+        self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
+        shutil.rmtree(lap.worktree / "tools")
+        (lap.worktree / "tools").symlink_to(outside)
+
+        printed = self.printed("lap", lap.worktree)
+
+        self.assertEqual([], [entry for entry in printed if "seed.sh" in entry])
+
+    def test_a_script_the_epic_moved_from_another_path_is_no_added_script_and_gets_no_entry(self):
+        lap = self.open_one_lap()
+        before = test_scheduler.git(self.repo, "rev-parse", "main")
+        self.addCleanup(test_scheduler.git, self.repo, "reset", "-q", "--hard", before)
+        (self.repo / "tools").mkdir(exist_ok=True)
+        (self.repo / "tools" / "old.sh").write_text("#!/bin/sh\necho one\necho two\necho three\n", encoding="utf-8")
+        test_scheduler.git(self.repo, "add", "tools/old.sh")
+        test_scheduler.git(self.repo, "commit", "-q", "-m", "Add old.sh")
+        tree = self.root / "epic-tree-moved"
+        test_scheduler.git(self.repo, "worktree", "add", "-q", str(tree), lap.epic_branch)
+        test_scheduler.git(tree, "merge", "-q", "main")
+        test_scheduler.git(tree, "mv", "tools/old.sh", "tools/new.sh")
+        test_scheduler.git(tree, "commit", "-q", "-m", "Move old.sh")
+        test_scheduler.git(self.repo, "worktree", "remove", "--force", str(tree))
+        test_scheduler.git(lap.worktree, "merge", "-q", lap.epic_branch)
+
+        printed = self.printed("lap", lap.worktree)
+
+        self.assertEqual([], [entry for entry in printed if "new.sh" in entry])
+
+    def test_a_script_the_epic_added_stays_on_the_list_beside_the_epics_commands(self):
+        lap = self.open_one_lap()
+        self.rules_set(lap.epic, 'extra_commands=["make lint"]')
+        self.epic_adds_text(lap, "seed.sh", "#!/bin/sh\n", executable=False)
+
+        printed = self.printed("lap", lap.worktree)
+
+        self.assertIn("make lint", printed)
+        self.assertIn("sh seed.sh", printed)
 
     def test_a_lap_list_without_repo_settings_keeps_the_epics_commands(self):
         lap = self.open_one_lap()

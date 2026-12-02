@@ -163,6 +163,14 @@ class FixWorkerTests(ReviewCase):
         self.assertEqual(["fix"], [each["action"] for each in moved["actions"]])
         self.assertIsNone(moved["validation"])
 
+    def test_a_finding_with_line_0_reaches_the_fix_worker_as_a_finding_with_no_line(self):
+        epic, printed = self.finish_epic_at_the_review()
+        about_a_commit_subject = {**finding("Subject echoes the title", "small", "high"), "line": 0}
+
+        moved = self.reviewed(printed, {"comments": [about_a_commit_subject]})
+
+        self.assertEqual([None], [each["line"] for each in self.fix_action_of(moved)["findings"]])
+
     def test_low_confidence_findings_are_never_fixed_nor_filed_and_the_gate_lists_them(self):
         epic, printed = self.finish_epic_at_the_review()
         moved = self.reviewed(printed, self.FINDINGS)

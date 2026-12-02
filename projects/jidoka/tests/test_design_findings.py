@@ -116,10 +116,10 @@ class DesignFindingsTests(test_scheduler.SchedulerCase):
     def test_an_unusable_report_writes_nothing(self):
         epic = self.new_epic()
 
-        done = self.file_report(epic, problem("Fine"), {"file": "till.py", "line": 0, "title": "No line", "note": "x"})
+        done = self.file_report(epic, problem("Fine"), {"file": "till.py", "line": 3, "title": "No note", "note": ""})
 
         self.assertEqual(1, done.returncode)
-        self.assertIn("line", done.stderr)
+        self.assertIn("note", done.stderr)
         self.assertEqual([], self.design_beads())
 
     def open_findings(self, *files: str) -> list[dict]:

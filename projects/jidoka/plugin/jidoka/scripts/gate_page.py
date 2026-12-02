@@ -342,7 +342,7 @@ def design_findings_html(page: GatePage) -> str:
              for each in page.open_findings]))
     if page.low_findings:
         parts.append("<h3>Review findings of low confidence, never fixed</h3>\n" + bullets(
-            [f"{each.lane}, {each.file}:{each.line}: {each.title}. {each.note}" for each in page.low_findings]))
+            [f"{each.lane}, {each.place}: {each.title}. {each.note}" for each in page.low_findings]))
     return "\n".join(parts)
 
 

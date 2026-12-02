@@ -14,6 +14,7 @@ CUT_OFF = "cut off"
 QUESTION = "question"
 SEND_BACK = "send back"
 BLOCKED = "blocked"
+NO_CHANGE = "no change"
 PASS = spec_check.PASS
 CANNOT_JUDGE = spec_check.CANNOT_JUDGE
 

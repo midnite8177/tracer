@@ -44,12 +44,13 @@ line on stderr and no failure.
 `report <epic> <task> <outcome> [--app <app> --filter <filter>] [--why <why>] [--cause <cause>] [--agent <id>]
 [--tier <tier>]` takes how the
 worker of the task's open lap ended, one outcome of `done`, `failed`, `cut off`, `send back`, `question`, `blocked`,
-`pass` or `cannot judge`, makes the checks below first, settles the lap as lap_stages.py describes, and then does what
-`next` does, so its actions start with the lap that went back to a worker. `done` at the build or the merge needs
---app and --filter, and no other outcome takes them; --why goes only with `failed` and --cause only with `cut off`;
-`pass` and `cannot judge` belong to the Spec check, which never ends `done`. A stage that runs past its wall clock,
-as caps.py says, ends cut off whatever the worker reported. A task with no open lap at a worker stage takes no
-outcome.
+`no change`, `pass` or `cannot judge`, makes the checks below first, settles the lap as lap_stages.py describes, and
+then does what `next` does, so its actions start with the lap that went back to a worker. `done` at the build or the
+merge needs --app and --filter, and no other outcome takes them; --why goes only with `failed` and --cause only with
+`cut off`; `pass` and `cannot judge` belong to the Spec check, which never ends `done`. `no change` belongs to the
+build: its task needs no change, and the scheduler closes it with the reason the worker left, as lap_stages.py says. A
+stage that runs past its wall clock, as caps.py says, ends cut off whatever the worker reported. A task with no open
+lap at a worker stage takes no outcome.
 
 `report <epic> <task> "cut off" --cause <cause>` takes a worker that a usage limit, an outage, a billing error or an
 auth failure cut off (`usage-limit`, `outage`, `billing` or `auth`) and pauses the epic, as pause.py describes: the
@@ -238,7 +239,8 @@ from epic_branch import branch_head
 from epic_reader import (BRANCH_KEY, Epic, EpicReadError, Rerun, by_priority, epic_of, is_unclaimed,
                          problems_while_held)
 from epics import state_of
-from lap_outcomes import BLOCKED, CANNOT_JUDGE, CUT_OFF, DONE, FAILED, PASS, QUESTION, SEND_BACK, SchedulerError
+from lap_outcomes import (BLOCKED, CANNOT_JUDGE, CUT_OFF, DONE, FAILED, NO_CHANGE, PASS, QUESTION, SEND_BACK,
+                          SchedulerError)
 from lap_record import APP_CHECK, BUILD, MERGE, RESEARCH, SPEC_CHECK, WORKER_STAGES, Lap, open_lap, words
 from lap_stages import GateContext, interrupt_for_stop, interrupt_lap
 from pass_support import PassError
@@ -248,7 +250,7 @@ PASS_ENDINGS = ("failed", "cut-off")
 PASS_OUTCOMES = {"failed": FAILED, "cut-off": CUT_OFF}
 WORKER_OUTCOMES = {"done": DONE, **PASS_OUTCOMES}
 NATIVE_ROUTE = "native"
-OUTCOMES = [DONE, FAILED, CUT_OFF, QUESTION, SEND_BACK, BLOCKED, PASS, CANNOT_JUDGE]
+OUTCOMES = [DONE, FAILED, CUT_OFF, QUESTION, SEND_BACK, BLOCKED, NO_CHANGE, PASS, CANNOT_JUDGE]
 SECONDS_PER_MINUTE = 60
 USAGE_TIMEOUT_SECONDS = 10
 RERUN = Rerun(on_the_holding_epic="Run the scheduler on the epic that holds it")
@@ -626,6 +628,7 @@ ENDINGS: dict[tuple[str, str | None], Ending] = {
         lap, context.epic, [], [], context.main_tree)),
     (BLOCKED, ANY_STAGE): Ending(False, lambda lap, reported, context: lap_stages.block(
         lap, context.epic, context.main_tree)),
+    (NO_CHANGE, BUILD): Ending(False, lambda lap, reported, context: lap_stages.no_change_needed(lap, context)),
     (PASS, SPEC_CHECK): Ending(False, lambda lap, reported, context: lap_stages.spec_check_passed(lap, context)),
     (CANNOT_JUDGE, SPEC_CHECK): Ending(False, lambda lap, reported, context: lap_stages.spec_check_cannot_judge(
         lap, context.epic, context.main_tree)),
@@ -640,16 +643,25 @@ ENDINGS: dict[tuple[str, str | None], Ending] = {
 }
 
 
+def stages_taking(outcome: str) -> list[str]:
+    """The stages the table holds an entry for the outcome at, in the table's order."""
+    return list(dict.fromkeys(held for taken, held in ENDINGS if taken == outcome and held is not ANY_STAGE))
+
+
+def joined(names: list[str]) -> str:
+    """The names as a sentence lists them: `a`, `a or b`, `a, b or c`."""
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
+
+
 def ending_for(outcome: str, stage: str) -> Ending:
-    """The ending the table holds for the outcome at the stage; an outcome the stage cannot take is refused."""
+    """The ending the table holds for the outcome at the stage; an outcome the stage cannot take is refused, naming
+    the stages whose entries take it."""
     ending = ENDINGS.get((outcome, stage)) or ENDINGS.get((outcome, ANY_STAGE))
     if ending is not None:
         return ending
-    if outcome == DONE:
-        raise SchedulerError(f"the {words(SPEC_CHECK)} ends {PASS}, {SEND_BACK} or {CANNOT_JUDGE}, never {DONE}, "
-                             "and nothing was written")
-    raise SchedulerError(f"{outcome} is an outcome of the {words(SPEC_CHECK)}, and the lap is at the {stage}, "
-                         "so nothing was written")
+    holders = stages_taking(outcome)
+    raise SchedulerError(f"{outcome} is an outcome of the {joined([words(held) for held in holders])}, and the lap is "
+                         f"at the {stage}, so nothing was written")
 
 
 def refuse_arguments(ending: Ending, said: WorkerReport) -> None:

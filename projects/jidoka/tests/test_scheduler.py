@@ -235,6 +235,18 @@ class SchedulerCase(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
+    def rebase_unfinished(self, worktree: Path, epic_branch: str) -> None:
+        """Starts the rebase a merge worker starts, and stops at the conflict."""
+        subprocess.run(["git", "rebase", epic_branch], cwd=worktree, capture_output=True, text=True)
+
+    def reconcile(self, worktree: Path, epic_branch: str, name: str, text: str) -> None:
+        self.rebase_unfinished(worktree, epic_branch)
+        (worktree / name).write_text(text, encoding="utf-8")
+        git(worktree, "add", name)
+        subprocess.run(["git", "-c", "core.editor=true", "rebase", "--continue"], cwd=worktree, capture_output=True,
+                       text=True, env={k: v for k, v in os.environ.items() if k not in ("GIT_EDITOR", "EDITOR")},
+                       check=True)
+
     def files_of(self, commit: str) -> list[str]:
         return sorted(git(self.repo, "show", "--format=", "--name-only", commit).splitlines())
 
@@ -975,6 +987,103 @@ class BuildOutcomeTests(SchedulerCase):
         self.assertEqual(epic_head, git(self.repo, "rev-parse", lap.epic_branch))
 
 
+class NoChangeTests(SchedulerCase):
+    REASON = "The read is already atomic, so there is no race to fix."
+
+    def leave_reason(self, worktree: Path, **changes: object) -> None:
+        self.leave_in(worktree, ".scratch/no-change.json", json.dumps({"reason": self.REASON, **changes}))
+
+    def counted_one_try(self, lap: OpenLap, printed: dict) -> None:
+        self.assertEqual([(lap.task, 1)], [(open_lap["task"], open_lap["tries"]) for open_lap in printed["laps"]])
+        self.assertEqual("in_progress", self.shown(lap.task)["status"])
+
+    def test_a_build_that_needs_no_change_closes_its_task_with_the_workers_reason_and_counts_no_try(self):
+        lap = self.open_one_lap()
+        epic_head = git(self.repo, "rev-parse", lap.epic_branch)
+        self.leave_reason(lap.worktree)
+
+        printed = self.report_printed(lap.epic, lap.task, "no change")
+
+        shown = self.shown(lap.task)
+        self.assertEqual("closed", shown["status"])
+        self.assertIn(self.REASON, shown["close_reason"])
+        self.assertEqual(("no change", 0), (self.metadata(lap.task)["lap.stage"],
+                                            self.metadata(lap.task)["lap.tries"]))
+        self.assertEqual([], printed["laps"])
+        self.assertEqual(epic_head, git(self.repo, "rev-parse", lap.epic_branch))
+        self.assertFalse(lap.worktree.exists())
+        self.assertEqual("", git(self.repo, "branch", "--list", f"lap/{lap.task}"))
+
+    def test_the_epic_goes_on_to_the_task_that_waited_on_the_task_that_needs_no_change(self):
+        epic = self.new_epic()
+        first, second = self.new_task_under(epic), self.new_task_under(epic)
+        self.bd_here("dep", "add", second, "--blocked-by", first)
+        self.hand_off(epic, {first: "till", second: "receipts"})
+        [action] = self.next_printed(epic)["actions"]
+        self.leave_reason(Path(action["worktree"]))
+
+        printed = self.report_printed(epic, first, "no change")
+
+        [opened] = printed["actions"]
+        self.assertEqual(("build", second), (opened["action"], opened["task"]))
+
+    def test_a_no_change_report_with_no_reason_counts_a_try_and_closes_nothing(self):
+        lap = self.open_one_lap()
+
+        printed = self.report_printed(lap.epic, lap.task, "no change")
+
+        self.counted_one_try(lap, printed)
+        self.assertTrue(lap.worktree.is_dir())
+        self.assertIn("Build try 1 of 3 failed: ", "\n".join(self.texts(lap.task)))
+
+    def test_a_no_change_report_whose_reason_is_blank_counts_a_try(self):
+        lap = self.open_one_lap()
+        self.leave_reason(lap.worktree, reason="  ")
+
+        self.counted_one_try(lap, self.report_printed(lap.epic, lap.task, "no change"))
+
+    def test_a_lap_that_left_changes_behind_counts_a_try_instead_of_losing_them(self):
+        lap = self.open_one_lap()
+        self.leave_in(lap.worktree, "card.txt", "half built\n")
+        self.leave_reason(lap.worktree)
+
+        self.counted_one_try(lap, self.report_printed(lap.epic, lap.task, "no change"))
+
+        self.assertEqual("half built\n", (lap.worktree / "card.txt").read_text(encoding="utf-8"))
+        self.assertEqual(["?? card.txt"], fixture.run(["git", "status", "--porcelain", "--untracked-files=all"],
+                                                      lap.worktree).splitlines())
+
+    def test_a_lap_that_holds_a_commit_the_epic_branch_lacks_counts_a_try_instead_of_losing_it(self):
+        lap = self.open_one_lap()
+        self.commit_in(lap.worktree, "card.txt", "built\n")
+        self.leave_reason(lap.worktree)
+
+        self.counted_one_try(lap, self.report_printed(lap.epic, lap.task, "no change"))
+
+        self.assertIn(f"lap/{lap.task}", git(self.repo, "branch", "--list"))
+
+    def test_no_change_is_refused_at_a_stage_other_than_the_build_and_nothing_is_written(self):
+        epic = self.new_epic()
+        task = self.new_task_under(epic)
+        self.hand_off(epic, {task: "till"})
+        self.bd_here("update", task, "--set-metadata", "lap.track=full")
+        [action] = self.next_printed(epic)["actions"]
+        self.leave_reason(Path(action["worktree"]))
+
+        done = self.report(epic, task, "no change")
+
+        self.assertEqual(1, done.returncode)
+        self.assertEqual("", done.stdout)
+        self.assertIn("no change is an outcome of the build", done.stderr)
+        self.assertEqual("research", self.metadata(task)["lap.stage"])
+
+    def test_a_build_that_reports_done_with_no_commits_is_still_refused_whatever_it_left_in_the_scratch_folder(self):
+        lap = self.open_one_lap()
+        self.leave_reason(lap.worktree)
+
+        self.counted_one_try(lap, self.build_done(lap.epic, lap.task))
+
+
 class TargetedRunTests(SchedulerCase):
     def test_the_targeted_tests_run_on_the_lap_head_rebased_onto_the_epic_branch(self):
         lap = self.open_one_lap()
@@ -1022,18 +1131,6 @@ class MergeWorkerTests(SchedulerCase):
         self.commit_in(lap.worktree, "card.txt", "the lap's card\n")
         self.commit_on_epic_branch(lap.epic_branch, "card.txt", "another lap's card\n")
         return lap
-
-    def rebase_unfinished(self, worktree: Path, epic_branch: str) -> None:
-        """Starts the rebase a merge worker starts, and stops at the conflict."""
-        subprocess.run(["git", "rebase", epic_branch], cwd=worktree, capture_output=True, text=True)
-
-    def reconcile(self, worktree: Path, epic_branch: str, name: str, text: str) -> None:
-        self.rebase_unfinished(worktree, epic_branch)
-        (worktree / name).write_text(text, encoding="utf-8")
-        git(worktree, "add", name)
-        subprocess.run(["git", "-c", "core.editor=true", "rebase", "--continue"], cwd=worktree, capture_output=True,
-                       text=True, env={k: v for k, v in os.environ.items() if k not in ("GIT_EDITOR", "EDITOR")},
-                       check=True)
 
     def test_a_worktree_on_a_detached_head_with_no_rebase_is_no_lap_worktree(self):
         lap = self.conflicting_lap()
@@ -1203,17 +1300,18 @@ class MergeWorkerTests(SchedulerCase):
         self.assertEqual(("merge", 0, "0"), (metadata["lap.stage"], metadata["lap.tries"],
                                              str(metadata.get("lap.mergetries", 0))))
 
-    def test_a_manager_restarting_parks_a_lap_left_at_the_merge_stage_whose_new_lap_conflicts_with_the_epic_branch(
+    def test_a_manager_restarting_gives_a_lap_left_at_the_merge_stage_a_new_lap_that_calls_the_merge_worker_again(
             self):
         lap = self.conflicting_lap()
         self.build_done(lap.epic, lap.task)
 
         printed = self.next_printed(lap.epic)
 
-        self.assertEqual([], printed["actions"])
-        self.assertEqual(2, self.metadata(lap.task)["lap.number"])
-        self.assertIn("conflicts with", self.assert_parked(lap, 0))
-        self.assertIn("card.txt", self.assert_parked(lap, 0))
+        [action] = printed["actions"]
+        self.assertEqual(("merge", lap.task), (action["action"], action["task"]))
+        self.assertIn("card.txt", action["reason"])
+        metadata = self.metadata(lap.task)
+        self.assertEqual((2, "merge", 0), (metadata["lap.number"], metadata["lap.stage"], metadata["lap.tries"]))
 
     def test_two_laps_that_touch_the_same_function_both_merge_the_second_after_a_merge_worker_reconciles_it(self):
         epic = self.new_epic()
@@ -1468,6 +1566,44 @@ class QuestionTests(SchedulerCase):
         done = fixture.run_launcher(LAUNCHER, [str(RULES), "show", lap.epic], None, self.caller_env(self.home),
                                     self.repo, RUN_TIMEOUT_SECONDS)
         self.assertEqual(["make lint"], json.loads(done.stdout)["settings"]["extra_commands"])
+
+    def test_a_permission_answer_changes_the_epics_rules_when_the_next_lap_opens_at_the_merge_worker(self):
+        lap = self.open_one_lap()
+        self.commit_in(lap.worktree, "card.txt", "the lap's card\n")
+        options = [{"name": name, "confidence": 25} for name in ("epic", "repo", "built-in", "none")]
+        self.leave_question(lap, call="cd till && make lint --fix", pattern="make lint", cause="off-lists",
+                            options=options, recommended="epic")
+        self.report_printed(lap.epic, lap.task, "question")
+        self.commit_on_epic_branch(lap.epic_branch, "card.txt", "another lap's card\n")
+        self.human_comments(lap.task, "epic: the list of this epic.")
+        self.take_the_human_label_off(lap.task)
+
+        [action] = self.next_printed(lap.epic)["actions"]
+
+        self.assertEqual(("merge", {"source": "comment", "text": "epic: the list of this epic."}),
+                         (action["action"], action["answer"]))
+        done = fixture.run_launcher(LAUNCHER, [str(RULES), "show", lap.epic], None, self.caller_env(self.home),
+                                    self.repo, RUN_TIMEOUT_SECONDS)
+        self.assertEqual(["make lint"], json.loads(done.stdout)["settings"]["extra_commands"])
+
+    def test_a_task_parked_on_a_question_whose_work_conflicts_when_it_reopens_gets_its_answer_in_the_build_after_the_merge_worker(
+            self):
+        lap = self.open_one_lap()
+        self.commit_in(lap.worktree, "card.txt", "the lap's card\n")
+        self.leave_question(lap)
+        self.report_printed(lap.epic, lap.task, "question")
+        self.commit_on_epic_branch(lap.epic_branch, "card.txt", "another lap's card\n")
+        self.human_comments(lap.task, "Round receipts too, to the nearest five cents.")
+        self.take_the_human_label_off(lap.task)
+        [merging] = self.next_printed(lap.epic)["actions"]
+        self.reconcile(lap.worktree, lap.epic_branch, "card.txt", "both cards\n")
+
+        reconciled = self.build_done(lap.epic, lap.task)
+
+        [building] = self.lap_actions(reconciled)
+        self.assertEqual(("merge", "build"), (merging["action"], building["action"]))
+        self.assertEqual({"source": "comment", "text": "Round receipts too, to the nearest five cents."},
+                         building["answer"])
 
     def test_unparking_a_permission_question_answered_with_no_list_carries_the_comment_changes_no_list_and_prints_no_error(
             self):
@@ -1778,20 +1914,63 @@ class DiscoveredWorkTests(SchedulerCase):
                           (lap.worktree / "reader.txt").read_text(encoding="utf-8")))
         self.assertEqual([" M card.txt", "?? reader.txt"], self.status_of(lap.worktree))
 
-    def test_a_task_whose_work_conflicts_with_the_epic_branch_when_it_reopens_parks_naming_the_files(self):
+    def test_a_task_whose_work_conflicts_with_the_epic_branch_when_it_reopens_goes_to_the_merge_worker(self):
         lap = self.open_one_lap()
-        built = self.commit_in(lap.worktree, "card.txt", "half built\n")
+        self.commit_in(lap.worktree, "card.txt", "half built\n")
         self.leave_in(lap.worktree, "reader.txt", "started\n")
 
         _, merged = self.block_until_the_new_task_merges(lap, "card.txt")
 
-        self.assertEqual([], merged["actions"])
-        why = self.assert_parked(lap, 0)
-        self.assertIn("card.txt", why)
-        self.assertIn(f"lap/{lap.task}", why)
-        self.assertEqual((f"lap/{lap.task}", built),
-                         (git(lap.worktree, "branch", "--show-current"), git(lap.worktree, "rev-parse", "HEAD")))
-        self.assertEqual(["?? reader.txt"], self.status_of(lap.worktree))
+        [action] = merged["actions"]
+        self.assertEqual(("merge", lap.task, lap.worktree), (action["action"], action["task"],
+                                                             Path(action["worktree"])))
+        self.assertIn("card.txt", action["reason"])
+        self.assertIn(lap.epic_branch, action["reason"])
+        shown = self.shown(lap.task)
+        metadata = self.metadata(lap.task)
+        self.assertEqual(("in_progress", "jidoka", "merge", 0), (shown["status"], shown["assignee"],
+                                                                 metadata["lap.stage"], metadata["lap.tries"]))
+        self.assertEqual(f"lap/{lap.task}", git(lap.worktree, "branch", "--show-current"))
+        self.assertEqual([], self.status_of(lap.worktree))
+        [called] = [comment for comment in self.comments(lap.task) if "Merge worker called" in comment["text"]]
+        self.assertIn("card.txt", called["text"])
+        self.assertFalse([comment for comment in self.comments(lap.task)
+                          if str(comment["text"]).startswith("Parked: ")])
+
+    def test_the_work_a_reopened_task_left_uncommitted_rides_into_its_commit_when_the_merge_worker_is_called(self):
+        lap = self.open_one_lap()
+        self.commit_in(lap.worktree, "card.txt", "half built\n")
+        self.leave_in(lap.worktree, "reader.txt", "started\n")
+
+        self.block_until_the_new_task_merges(lap, "card.txt")
+
+        self.assertEqual(["card.txt", "reader.txt"],
+                         sorted(git(lap.worktree, "show", "--format=", "--name-only", "HEAD").splitlines()))
+
+    def test_a_reopened_task_whose_merge_worker_reconciles_it_goes_back_to_the_build_and_merges_when_the_build_is_done(
+            self):
+        lap = self.open_one_lap()
+        self.commit_in(lap.worktree, "card.txt", "half built\n")
+        _, called = self.block_until_the_new_task_merges(lap, "card.txt")
+        self.assertEqual(["merge"], [action["action"] for action in called["actions"]])
+        self.reconcile(lap.worktree, lap.epic_branch, "card.txt", "both cards\n")
+
+        reconciled = self.build_done(lap.epic, lap.task)
+
+        [again] = self.lap_actions(reconciled)
+        self.assertEqual(("build", lap.task), (again["action"], again["task"]))
+        self.assertEqual([], self.runs_of(lap.task))
+        metadata = self.metadata(lap.task)
+        self.assertEqual(("in_progress", "build", 0, 0), (self.shown(lap.task)["status"], metadata["lap.stage"],
+                                                          metadata["lap.tries"], metadata["lap.mergetries"]))
+        self.leave_in(lap.worktree, "card.txt", "both cards, finished\n")
+
+        merged = self.build_done(lap.epic, lap.task)
+
+        self.assertEqual([], self.lap_actions(merged))
+        self.assertEqual(1, len(self.runs_of(lap.task)))
+        self.assertEqual("closed", self.shown(lap.task)["status"])
+        self.assertEqual("both cards, finished", git(self.repo, "show", f"{lap.epic_branch}:card.txt"))
 
     def test_a_blocked_task_opens_no_lap_while_the_task_it_waits_on_is_open(self):
         epic = self.new_epic()
@@ -2658,6 +2837,20 @@ class FullTrackLapTests(FullTrackCase):
         self.assertEqual(["-k test_card", "-k test_card"], self.runs_of(lap.task))
         self.assertEqual("closed", self.shown(lap.task)["status"])
 
+    def test_a_spec_check_finding_with_line_0_is_sent_back_as_a_finding_with_no_line_and_counts_no_try(self):
+        lap = self.open_full_lap()
+        self.finish_research(lap)
+        self.finish_build(lap)
+        block = self.send_back_block("the commit subject names the wrong task")
+        block["findings"][0]["line"] = 0
+        self.write_outcome_block(lap, block)
+
+        sent_back = self.report_printed(lap.epic, lap.task, "send back")
+
+        [action] = sent_back["actions"]
+        self.assertEqual([None], [finding["line"] for finding in action["findings"]])
+        self.assertEqual(("build", 0), (self.metadata(lap.task)["lap.stage"], self.metadata(lap.task)["lap.tries"]))
+
     def test_two_send_backs_from_the_spec_check_park_the_task_naming_the_send_back_cap(self):
         lap = self.open_full_lap()
         self.finish_research(lap)
@@ -2779,7 +2972,7 @@ class FullTrackLapTests(FullTrackCase):
         refused = self.report(lap.epic, lap.task, "done", "--app", "shop", "--filter", "test_card")
 
         self.assertEqual(1, refused.returncode)
-        self.assertIn("ends pass, send back or cannot judge", refused.stderr)
+        self.assertIn("done is an outcome of the research, build, app check or merge", refused.stderr)
         self.assertEqual("spec-check", self.metadata(lap.task)["lap.stage"])
 
     def test_a_cut_off_spec_check_goes_back_to_the_spec_check_and_counts_no_try(self):

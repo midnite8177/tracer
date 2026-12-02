@@ -10,7 +10,13 @@ JSON list. The kind is the lap mod's kind of worker:
          when the task makes acceptance specs pass (any words but
          --jidoka-home), then the built-in list's
          additions from <jidoka-home>/built_in_commands.json, then the
-         `extra_commands` of the epic that holds the task. A pass's test
+         `extra_commands` of the epic that holds the task, then a call to
+         each script the epic branch added since main, not one it moved
+         from another path, and the worktree holds as the epic branch does,
+         byte for byte and really inside the worktree, by its path, `./`
+         path or absolute path: the file itself when it is executable, and
+         through `sh` and `bash` for `.sh`, `bash` for `.bash`, `python3`
+         and `python` for `.py`. A pass's test
          cleanup, tidy, review or fix worker runs in a folder under the
          main checkout's .worktrees named for its stage and its epic. There
          the epic is the one the folder names, and there is no merge grant;
@@ -46,8 +52,8 @@ merge --continue` whole, with the same `git add` and looks.
 
 Repo settings that are missing add no app or worker commands to the lap list, and the check list refuses.
 The lap list is three parts, read one by one: the repo settings' commands, the built-in list,
-and the epic's commands, which are the merge grants and the epic's
-`extra_commands`. The script leaves out a part it cannot read, names it
+and the epic's commands, which are the merge grants, the epic's
+`extra_commands` and the calls to the scripts it added. The script leaves out a part it cannot read, names it
 on stderr, and still prints the rest.
 
 The home is --jidoka-home, else $JIDOKA_HOME, else ~/.jidoka.
@@ -61,6 +67,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -75,7 +82,7 @@ import rules
 import specs
 import tidy
 import validation_merge
-from commands import COMMAND_TIMEOUT_SECONDS, WORKTREE_FOLDER, CommandError, metadata_of
+from commands import COMMAND_TIMEOUT_SECONDS, WORKTREE_FOLDER, CommandError, metadata_of, run
 from epic_reader import recorded_branch
 from pass_support import MAIN_BRANCH
 
@@ -89,6 +96,9 @@ LOOK_PROGRAMS = ["head", "tail", "wc", "ls", "cat"]
 CHECK_SCRIPTS = ["holdouts.py", "app_process.py"]
 PASS_PREFIXES = [cleanup.STAGE.prefix, tidy.STAGE.prefix, tidy.LOCAL_STAGE.prefix, review.REVIEW_PREFIX,
                  review.FIX_PREFIX]
+INTERPRETERS = {".sh": ["sh", "bash"], ".bash": ["bash"], ".py": ["python3", "python"]}
+EXECUTABLE_MODE = "100755"
+LINK_MODE = "120000"
 PART_ERRORS = (lap_record.NotALapWorktree, rules.RulesError, CommandError, settings_reader.SettingsError, OSError)
 Part = TypeVar("Part")
 
@@ -158,12 +168,14 @@ def specs_grant(task: dict) -> list[Grant]:
 
 @dataclass(frozen=True)
 class EpicPart:
-    """What the worktree's epic adds to a lap list: the merge worker's grants, and the epic's extra commands."""
+    """What the worktree's epic adds to a lap list: the merge worker's grants, the epic's extra commands, and the calls
+    that run a script the epic branch added."""
     granted: list[Grant]
     extra: list[str]
+    scripts: list[str]
 
 
-NO_EPIC_PART = EpicPart(granted=[], extra=[])
+NO_EPIC_PART = EpicPart(granted=[], extra=[], scripts=[])
 
 
 def part_or(missing: str, fallback: Part, read: Callable[[], Part]) -> Part:
@@ -173,6 +185,51 @@ def part_or(missing: str, fallback: Part, read: Callable[[], Part]) -> Part:
     except PART_ERRORS as error:
         print(f"lap_lists: the list lacks {missing}: {error}", file=sys.stderr)
         return fallback
+
+
+def added_files(epic_branch: str, main_tree: Path) -> list[tuple[str, str]]:
+    """The path and the file mode of each file the epic branch added since main, sorted by path. A file that main
+    holds under another name, moved or renamed, was not added."""
+    printed = run(["git", "diff", "--raw", "-z", "-M", "--diff-filter=A", f"{MAIN_BRANCH}...{epic_branch}"],
+                  main_tree, None).split("\0")
+    return sorted((path, meta.split()[1]) for meta, path in zip(printed[0::2], printed[1::2]) if meta.startswith(":"))
+
+
+def holds_the_epic_blob(epic_branch: str, path: str, worktree: Path, main_tree: Path) -> bool:
+    """True when the worktree's file at the path is the file the epic branch holds there, byte for byte, so a call that
+    runs it runs what the epic added and not what a lap worker wrote in its place."""
+    on_the_branch = run(["git", "rev-parse", "--verify", f"refs/heads/{epic_branch}:{path}"], main_tree, None).strip()
+    in_the_worktree = run(["git", "hash-object", "--", path], worktree, None).strip()
+    return on_the_branch == in_the_worktree
+
+
+def script_calls(path: str, mode: str, worktree: Path) -> list[str]:
+    """The calls that run one added file by its path in the worktree, spelled from the worktree, with `./` and by the
+    worktree's absolute path: the file itself when it is executable, and through each interpreter its extension names.
+    A link, a file the worktree does not hold as a regular file, a file whose real path leaves the worktree, as it
+    does through a link in one of its folders, and a path that starts with `-` give none."""
+    file = worktree / path
+    if mode == LINK_MODE or path.startswith("-") or file.is_symlink() or not file.is_file():
+        return []
+    if not file.resolve().is_relative_to(worktree.resolve()):
+        return []
+    programs = ([""] if mode == EXECUTABLE_MODE else []) + [f"{name} " for name in INTERPRETERS.get(file.suffix, [])]
+    folders = dict.fromkeys([worktree, worktree.resolve()])
+    spellings = [path, f"./{path}", *(f"{folder}/{path}" for folder in folders)]
+    return [f"{program}{shlex.quote(spelling)}" for program in programs for spelling in spellings]
+
+
+def epic_scripts(epic_branch: str, worktree: Path, main_tree: Path) -> list[str]:
+    """The calls that run a script the epic branch added, by its path in the worktree; none when the epic has no branch.
+    A script the worktree holds changed from the epic branch's copy gets none."""
+    if not epic_branch:
+        return []
+    calls: list[str] = []
+    for path, mode in added_files(epic_branch, main_tree):
+        spelled = script_calls(path, mode, worktree)
+        if spelled and holds_the_epic_blob(epic_branch, path, worktree, main_tree):
+            calls.extend(spelled)
+    return calls
 
 
 def epic_named_by(worktree: Path, main_tree: Path, prefixes: list[str]) -> str:
@@ -199,7 +256,8 @@ def lap_epic_part(worktree: Path, main_tree: Path) -> EpicPart:
     epic_branch = recorded_branch(epic)
     is_merging = lap_record.stage_of(metadata_of(task)) == lap_record.MERGE
     granted = merge_grant(epic_branch) if is_merging and epic_branch else []
-    return EpicPart(granted=[*granted, *specs_grant(task)], extra=rules.extra_commands_of(epic))
+    scripts = part_or("the scripts the epic added", [], lambda: epic_scripts(epic_branch, worktree, main_tree))
+    return EpicPart(granted=[*granted, *specs_grant(task)], extra=rules.extra_commands_of(epic), scripts=scripts)
 
 
 def epic_part(worktree: Path, main_tree: Path) -> EpicPart:
@@ -209,7 +267,7 @@ def epic_part(worktree: Path, main_tree: Path) -> EpicPart:
         return lap_epic_part(worktree, main_tree)
     shown = rules.epic_to_write(epic, main_tree)
     granted = merge_main_grant() if merging and validation_merge.owes_merge(shown) else []
-    return EpicPart(granted=granted, extra=rules.extra_commands_of(shown))
+    return EpicPart(granted=granted, extra=rules.extra_commands_of(shown), scripts=[])
 
 
 def repo_part(home: Path, main_tree: Path) -> list[str]:
@@ -226,7 +284,7 @@ def lap_list(worktree: Path, home: Path, main_tree: Path) -> list[str | Grant]:
     repo = part_or("the repo settings' commands", [], lambda: repo_part(home, main_tree))
     built_in = part_or("the built-in list", [], lambda: settings_reader.built_in_commands(home))
     epic = part_or("the epic's commands", NO_EPIC_PART, lambda: epic_part(worktree, main_tree))
-    return [*repo, *pass_looks(worktree, main_tree), *epic.granted, *searches(), *built_in, *epic.extra]
+    return [*repo, *pass_looks(worktree, main_tree), *epic.granted, *searches(), *built_in, *epic.extra, *epic.scripts]
 
 
 def check_scripts() -> list[str]:

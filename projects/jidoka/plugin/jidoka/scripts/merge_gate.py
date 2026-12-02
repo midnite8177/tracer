@@ -111,6 +111,12 @@ def contains(commit: str, head: str, main_tree: Path) -> bool:
     return capture(["git", "merge-base", "--is-ancestor", commit, head], main_tree, None).returncode == 0
 
 
+def own_commits(base: str, head: str, cwd: Path) -> list[str]:
+    """The commits the head holds that the base lacks, which is what a lap adds to the epic branch; empty when it adds
+    none."""
+    return run(["git", "rev-list", f"{base}..{head}"], cwd, None).split()
+
+
 def check(lap: LapToMerge, settings: settings_reader.Settings, epic_head: str, lap_head: str, main_tree: Path) -> None:
     try:
         tests = recorded_tests(lap.task, main_tree)
@@ -122,7 +128,7 @@ def check(lap: LapToMerge, settings: settings_reader.Settings, epic_head: str, l
                               f"{lap.epic_branch} is now at {epic_head}")
     if not contains(epic_head, lap_head, main_tree):
         raise EpicBranchMoved(f"the lap's head {lap_head} does not contain {lap.epic_branch} at {epic_head}")
-    if not run(["git", "rev-list", f"{epic_head}..{lap_head}"], main_tree, None).strip():
+    if not own_commits(epic_head, lap_head, main_tree):
         raise EmptyLap(f"no commits on the lap that {lap.epic_branch} lacks")
     task = read_bead(lap.task, main_tree)
     epic = protected_paths.epic_of_task(task, main_tree)
@@ -145,18 +151,23 @@ def check(lap: LapToMerge, settings: settings_reader.Settings, epic_head: str, l
 
 
 def close_out(lap: LapToMerge, sha: str, main_tree: Path) -> Merged:
+    return Merged(sha, close_task(lap, f"{sha}: merged into {lap.epic_branch}", lap_record.recording_merge(),
+                                  main_tree))
+
+
+def close_task(lap: LapToMerge, reason: str, recording: list[str], main_tree: Path) -> list[str]:
+    """Closes the lap's task with the reason, records where the lap ended with the `bd update` arguments in `recording`,
+    and removes the lap's worktree and branch. Each step runs on its own; returns the steps that did not succeed."""
     env = env_as_factory()
     failed: list[str] = []
-    closed = attempt("bd close", ["bd", "close", lap.task, "--reason", f"{sha}: merged into {lap.epic_branch}"],
-                     main_tree, env, failed)
+    closed = attempt("bd close", ["bd", "close", lap.task, "--reason", reason], main_tree, env, failed)
     if closed:
-        attempt("bd update", ["bd", "update", lap.task, *lap_record.recording_merge()], main_tree, env,
-                failed)
+        attempt("bd update", ["bd", "update", lap.task, *recording], main_tree, env, failed)
         if lap.worktree.exists():
             attempt("git worktree remove", ["git", "worktree", "remove", "--force", str(lap.worktree)], main_tree,
                     None, failed)
         attempt("git branch -D", ["git", "branch", "-D", lap.branch], main_tree, None, failed)
-    return Merged(sha, failed)
+    return failed
 
 
 def merge(lap: LapToMerge, settings: settings_reader.Settings, home: Path, main_tree: Path) -> Merged:

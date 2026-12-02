@@ -20,6 +20,9 @@ report, the JSON file `question.json` in the lap's scratch folder:
 Two keys are optional, and the page and the comment show them when present:
   shown        what the app shows the user today.
   why          a list of short steps that explain why, in order.
+A `shown` that is not a non-empty string, and a `why` that cannot be read as
+steps, are dropped, and a sentence added to `found` says so; the question is
+still posted.
 Posting the question writes its page (question_page.py) in the jidoka home,
 then comments on the task with the question, what was found, the optional
 words, every option with its confidence, the recommendation and the page's
@@ -212,14 +215,35 @@ def option_of(value: object) -> ReportedOption:
                           optional_text(value, "next", "next of an option"))
 
 
-def steps_of(report: dict) -> tuple[str, ...]:
-    """The steps under `why`, or none when the report has no such key."""
-    if "why" not in report:
-        return ()
-    steps = report["why"]
-    if not isinstance(steps, list) or not steps or not all(isinstance(step, str) and step.strip() for step in steps):
-        raise QuestionError("why must be a list of non-empty strings")
-    return tuple(step.strip() for step in steps)
+def steps_of(report: dict, found: str) -> tuple[tuple[str, ...], str]:
+    """The steps under `why`, and `found`, which says so when `why` was dropped.
+
+    A report with no `why`, a null or an empty list has no steps, and `found` stays as it was. A plain string is one
+    step. Any other value that is not a list of non-empty strings cannot be repaired; it is dropped and a sentence is
+    added to `found`.
+    """
+    steps = report.get("why")
+    if steps is None or steps == []:
+        return (), found
+    if isinstance(steps, str):
+        steps = [steps]
+    if not isinstance(steps, list) or not all(isinstance(step, str) and step.strip() for step in steps):
+        return (), f"{found} (The report's why was not a list of non-empty strings, so the question has no why.)"
+    return tuple(step.strip() for step in steps), found
+
+
+def shown_of(report: dict, found: str) -> tuple[str | None, str]:
+    """What the app shows under `shown`, and `found`, which says so when `shown` was dropped.
+
+    A report with no `shown`, or a null, has none and leaves `found` as it was. Any value that is not a non-empty string
+    cannot be repaired; it is dropped and a sentence is added to `found`.
+    """
+    shown = report.get("shown")
+    if shown is None:
+        return None, found
+    if not isinstance(shown, str) or not shown.strip():
+        return None, f"{found} (The report's shown was not a non-empty string, so the question has no shown.)"
+    return shown.strip(), found
 
 
 def denied_of(report: dict, option_names: list[str]) -> permission_question.Denied | None:
@@ -253,8 +277,9 @@ def read_report(scratch: Path) -> Report:
     if recommended not in names:
         raise QuestionError(f"recommended must be the name of one option: {', '.join(names)}")
     denied = denied_of(report, names)
-    return Report(optional_text(report, "question", "question"), text_of(report.get("found"), "found"),
-                  optional_text(report, "shown", "shown"), steps_of(report), options, recommended, denied)
+    steps, found = steps_of(report, text_of(report.get("found"), "found"))
+    shown, found = shown_of(report, found)
+    return Report(optional_text(report, "question", "question"), found, shown, steps, options, recommended, denied)
 
 
 def ordinary_question(report: Report) -> Question:

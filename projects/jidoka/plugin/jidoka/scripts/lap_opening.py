@@ -13,9 +13,11 @@ the research on the full track while the task holds no `research brief:` comment
 `lap.branch`. A rerun after a failure, and the lap that follows a park, reuse the worktree and branch they find. A
 reused lap branch that lacks the epic branch's head is first rebased onto it under the merge lock, with the work its
 worktree holds uncommitted kept as it was, so the lap starts from the work left behind on top of the epic branch as it
-is now. A rebase that conflicts is aborted, and the task parks with the conflicting files named and no action, its
-worktree and branch as they were, and that lap does not open. A new lap starts with no tries, no cutoffs, no
-send-backs and no merge tries, because each is a cap on one lap.
+is now. A rebase that conflicts is aborted, and the lap opens at the merge worker instead, as lap_stages.py says of
+a call to it: the work left uncommitted joins the lap's commit, the reason names the conflicting files, and no try is
+counted. The task parks only by the merge worker's own cap. Once the merge worker reconciled it, that lap goes back to
+the build, which reads the answer to the task's question and finishes the task. A new lap starts with no tries, no
+cutoffs, no send-backs and no merge tries, because each is a cap on one lap.
 
 A lap opens for each ready task, in bd priority order and then by id, while the open laps of the epic number fewer than
 the lap limit, which is the lowest of the machine settings' lap_limit (4 when they hold none), the repo settings'
@@ -63,10 +65,15 @@ def open_workspace(lap: Lap, epic_head: str, home: Path, main_tree: Path) -> lis
     return conflicted
 
 
-def park_on_conflict(lap: Lap, epic: Epic, conflicted: list[str], main_tree: Path) -> None:
-    lap_stages.park_lap(lap, epic.id, lap.tries,
-                        f"the work left behind conflicts with {epic.branch} in {', '.join(conflicted)}, so the "
-                        "rebase onto it was aborted before the lap started", main_tree)
+def open_at_merge(lap: Lap, epic: Epic, conflicted: list[str], main_tree: Path) -> Lap:
+    """Opens a lap whose work left behind conflicts with the epic branch at the merge worker. The uncommitted work
+    joins the lap's commit first, because the merge worker rebases and a rebase needs a clean worktree. The lap's build
+    never finished, so the merge worker sends it back to the build."""
+    lap_stages.commit_left_behind_work(lap, epic.branch)
+    [called] = lap_stages.call_merge_worker(
+        lap, epic.branch, f"the work left behind conflicts with {epic.branch} in {', '.join(conflicted)}, so the "
+                          "rebase onto it that opens the lap was aborted", lap_stages.THEN_BUILD, main_tree)
+    return called
 
 
 def record(lap: Lap, main_tree: Path) -> None:
@@ -110,7 +117,5 @@ def open_laps(epic: Epic, holds: Holds, resumed: set[str], limit: rules.LapLimit
     conflicts = {lap.task: open_workspace(lap, epic_head, home, main_tree) for lap in planned}
     for lap in planned:
         record(lap, main_tree)
-    for lap in planned:
-        if conflicts[lap.task]:
-            park_on_conflict(lap, epic, conflicts[lap.task], main_tree)
-    return [lap for lap in planned if not conflicts[lap.task]]
+    return [open_at_merge(lap, epic, conflicts[lap.task], main_tree) if conflicts[lap.task] else lap
+            for lap in planned]
