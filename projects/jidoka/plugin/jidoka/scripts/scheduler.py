@@ -124,7 +124,8 @@ Each call prints one JSON object:
   lap_limit  the lap limit this call applied: the lowest of the machine settings' lap limit, the repo settings'
              lap limit and the epic's factory rule.
   validation null, or when this call ran validation, its result (pass,
-             fail or pending), head (the commit validated), tests, skipped,
+             fail, pending or timed out, which parks the epic and files
+             nothing), head (the commit validated), tests, skipped,
              seconds, filed (the id of the first task a red run filed, or
              null) and filed_all (every id it filed).
   brake      null, or when the brake is on, {"stage", "laps"}.
@@ -169,7 +170,8 @@ The checks, each refusal saying what to do, all reported at once:
   the epic holds an epic;
   the repo settings hold no lap limit;
   the epic's factory rules cannot be read;
-  an app has no test command, or the repo has no full suite;
+  an app that a task's title or description names has no test command, or
+  the repo has no full suite;
   a holdout names a task outside the epic;
   the epic does not carry the factory label;
   the epic records no epic branch, or the branch it records is gone;

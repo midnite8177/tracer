@@ -203,7 +203,23 @@ the printed route, native Sonnet, with the prompt of a native batch.
    `test_target` and the repo settings' `slot_use` for the workers' prompts. Run `bench.py route light` too the
    first time an action's `track` is `full`, and `bench.py route second` the
    first time the actions hold a `review`.
-3. **Next.** Run `scheduler.py next <epic-id> --jidoka-home ...`. Exit 1 means
+
+   Get the **validation wait** from `repo_settings.py validation-wait`
+   with `--jidoka-home ...`: it prints a number of milliseconds, already
+   capped at 7200000, the most a host allows. Every
+   `scheduler.py` call that can run validation, which is `next` and each
+   `report` call, runs the full suite and then the acceptance specs inside
+   the call, and your host ends a
+   foreground call at 10 minutes, which would kill the suite before its
+   limit. So run each of those calls in the background
+   (`run_in_background: true`) with the `timeout` argument set to the
+   validation wait.
+   Wake when the call ends and read its output as for any other call. A
+   suite that passes its limit ends the call with a validation result of
+   `timed out` and the epic parked: show the epic's `Parked:` comment and go
+   to step 6.
+3. **Next.** Run `scheduler.py next <epic-id> --jidoka-home ...`, in the
+   background with the validation wait. Exit 1 means
    it refused and wrote nothing; stderr lists every reason. Show it and
    stop. When the epic's heartbeat is fresh and was claimed by another
    session, the script waits on its own until the heartbeat goes stale and
@@ -953,7 +969,9 @@ the printed route, native Sonnet, with the prompt of a native batch.
    `standard`. A start that the script refuses is a failed worker, reported
    `--ended failed`.
 5. **Report.** Wait for the workers' notifications, and do nothing in
-   between. Report each worker as it ends, one report at a time, with
+   between. Run every `scheduler.py report` and `report-*` call below in the
+   background with the validation wait from step 2, as step 3 does. Report
+   each worker as it ends, one report at a time, with
    `scheduler.py report <epic-id> <task> <outcome> --jidoka-home ...`. Every
    task report also ends with `--agent <agent id> --tier <tier>`: the agent
    id the Agent tool printed when it started the worker, and the tier whose

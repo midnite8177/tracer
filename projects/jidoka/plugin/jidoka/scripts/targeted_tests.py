@@ -5,7 +5,10 @@ The base branch is main for bench work and the epic branch for a lap. The
 command is the app's test command from the repo settings, followed by its
 test_target with the one <...> placeholder replaced by the filter given, which
 the script quotes or escapes for the shell so that a filter such as A|B reaches
-the test command whole. The script merges the base branch into the worktree, or with --rebase rebases the
+the test command whole. An app whose test takes no filter has a null test_target
+or one with no placeholder, and its targeted command ignores the filter: the
+test command alone, or the test command followed by the test_target as written.
+The script merges the base branch into the worktree, or with --rebase rebases the
 worktree's branch onto it, which a lap does so that the epic branch stays one
 commit per task. It runs the command once, and when the base branch moved
 during the run it brings the base branch in again and runs the command once
@@ -32,7 +35,7 @@ Exit codes:
   1  refused or stopped. When it stops before a run is recorded, nothing is
      set on the bead: no repo settings,
      an unknown or incomplete app, an app with no test command, a
-     test_target without one placeholder, a base branch that does not
+     test_target with more than one placeholder, a base branch that does not
      exist, a merge or rebase conflict with the base branch, or a failed git
      command. A conflict aborts the merge or rebase and names the files.
      The script refuses an app with no test command before it merges the
@@ -52,7 +55,7 @@ import argparse
 import enum
 import re
 import sys
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 import routes
@@ -153,7 +156,7 @@ def app_settings(home: Path, main_tree: Path, name: str) -> settings_reader.App:
         settings = settings_reader.read_settings(home, main_tree)
         if not settings.apps:
             raise TestRunError(f"{settings.path} holds no list of apps")
-        app =settings.app_named(name)
+        app = settings.app_named(name)
     except settings_reader.SettingsError as error:
         raise TestRunError(str(error)) from error
     if app.targeted_command is None:
@@ -162,17 +165,19 @@ def app_settings(home: Path, main_tree: Path, name: str) -> settings_reader.App:
 
 
 def test_command(app: settings_reader.App, test_filter: str) -> str:
-    target = app.test_target
-    if target is None:
-        raise untested(app)
-    placeholders = list(target_placeholder.PLACEHOLDER.finditer(target))
-    if len(placeholders) != 1:
-        raise TestRunError(f"the test_target of app {app.name!r} is {target!r}, which needs exactly "
-                           f"one <...> placeholder for the filter and has {len(placeholders)}")
-    refuse_a_repeated_prefix(app, test_filter, target[:placeholders[0].start()])
-    command = replace(app, test_target=target_placeholder.filled(target, test_filter)).targeted_command
+    """The command that runs the app's targeted tests: the test command, followed by the test_target with the
+    filter in its placeholder. An app whose test takes no filter has no placeholder, and its command ignores the
+    filter."""
+    try:
+        command = app.targeted_command_for(test_filter)
+    except settings_reader.SettingsError as error:
+        raise TestRunError(str(error)) from error
     if command is None:
         raise untested(app)
+    target = app.test_target
+    placeholder = None if target is None else target_placeholder.PLACEHOLDER.search(target)
+    if target is not None and placeholder is not None:
+        refuse_a_repeated_prefix(app, test_filter, target[:placeholder.start()])
     return command
 
 

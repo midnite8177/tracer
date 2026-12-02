@@ -13,7 +13,7 @@ on the branch bench/<slug>, cut from main's head, and only then claims the
 bead, so a failed worktree step leaves the bead unclaimed. The slug comes
 from the bead's title. The script adds `.worktrees/` to the repo's
 info/exclude, so the worktree never shows in the main checkout's git
-status. When the repo settings keep the glossary and ADRs private, the
+status. A new worktree has its submodules checked out. When the repo settings keep the glossary and ADRs private, the
 worktree gets a link at each of their paths to the main checkout's copy,
 and start refuses, before the claim, a worktree that holds its own file or
 folder at one of those paths. It records the branch, the worktree and the
@@ -56,7 +56,7 @@ from commands import (COMMAND_TIMEOUT_SECONDS, FACTORY_LABEL, MAIN_REF, WORKTREE
                       env_as_caller_or_git_user, head_of, labels_of, metadata_of, parent_of, read_bead, run,
                       worktree_list)
 from epic_branch import branch_head
-from worktrees import hide_worktrees
+from worktrees import check_out_submodules, hide_worktrees
 
 BRANCH_PREFIX = "bench/"
 SLUG_LIMIT = 50
@@ -152,6 +152,7 @@ def make_worktree(workspace: Workspace, main_tree: Path) -> None:
         run(["git", "worktree", "add", "-q", str(path), workspace.branch], main_tree, None)
     else:
         run(["git", "worktree", "add", "-q", "-b", workspace.branch, str(path), workspace.start], main_tree, None)
+    check_out_submodules(path, main_tree)
 
 
 def refuse_factory_epic(bead: Bead, main_tree: Path) -> None:

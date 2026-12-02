@@ -11,10 +11,18 @@ its title, status, the text of its Seams section and of its Demo section,
 the track the rule below proposes, `why`, the reasons for that track,
 `holdouts`, how many holdouts name it, and `specs`, the acceptance specs it
 makes pass, as specs.py records them. It prints `spec_task` too, the id of
-the epic's spec task, or an empty string. The human and the skill agree an area
+the epic's spec task, or an empty string. It prints `unrun_notes` too: each
+sentence of the epic's description or of an open task's description that asks to
+run a command after a task or the epic lands, as `source` (the bead that holds
+it), `note` and `what_happens`, which says that the factory runs no command
+then and will not run it. Such a note never stops the handoff, and `take`
+prints `unrun_notes` as well. The human and the skill agree an area
 for each task from its Seams, and propose a Demo and a Seams section for each
 task that lacks one. It also prints `presets`, the factory rules of the
-bug-epic and improvement-epic presets, for the human to choose from.
+bug-epic and improvement-epic presets, for the human to choose from, and
+`budget`, the budget it proposes (budget_proposal.py): `proposed`, whole
+dollars, `per_task`, `tasks` and `basis`, `ledger` when the repo's ledger gave
+the dollars for each task and `fixed` when the fixed figure did.
 
 The track rule: a task is proposed on the simple track when no holdout names
 it, its Seams section holds one line or one bullet, and the rest of its
@@ -25,7 +33,7 @@ acceptance specs. A holdout that names a task
 stands for the behavior a holdout or user would see.
 
 `take <epic> --area <task>=<area> ... [--track <task>=<track> ...] [--preset
-<preset>]` makes the same checks, and also refuses a task with no area, an
+<preset>] [--budget <dollars>]` makes the same checks, and also refuses a task with no area, an
 --area or --track that names a bead that is not one of the epic's tasks, and
 a track that is neither simple nor full. Each --track flips the proposed
 track of one task. Then it writes, with BEADS_ACTOR set to the repo's git
@@ -40,7 +48,10 @@ it writes anything to a bead, handoff_page.py writes the page,
 epic's factory rules, preset included. A rerun replaces the page, and a page
 that cannot be written refuses the handoff. With --preset, rules.py's
 write sets the preset's factory rules just before the label, one comment for
-each setting that changes. Once the epic carries the label, pack_store.py
+each setting that changes. With --budget, the same writer sets the epic's
+`budget` rule after the preset's, and a budget that is not a number of
+dollars above zero refuses the handoff. Without it the epic keeps the machine
+settings' default budget. Once the epic carries the label, pack_store.py
 packs the repo's beads store, keeping every bead and every commit; a pack
 that fails leaves the handoff done. It prints the epic, the branch, the
 commit the branch is at, the page's path, `store`, which holds `packed` and
@@ -51,7 +62,9 @@ The checks, each refusal saying what to do, all reported at once:
   the epic or one of its tasks waits on an open bead outside the epic;
   the epic holds an epic;
   the epic has no tasks;
-  an app has no test command, or the repo has no full suite;
+  an app that a task's title or description names, or that a holdout is of,
+  has no test command, or the repo has no full suite;
+  a repo settings command names a repo path that does not exist;
   a holdout names a task outside the epic;
   the epic already carries the factory label;
   an app that has holdouts or acceptance specs has no way in;
@@ -76,6 +89,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+import budget_proposal
 import handoff_page
 import holdouts
 import lap_record
@@ -84,6 +98,7 @@ import routes
 import settings_reader
 import rules
 import specs
+import unrun_notes
 from bench import slug
 from commands import (COMMAND_TIMEOUT_SECONDS, FACTORY_LABEL, MAIN_REF, CommandError, bd_comments, env_as_git_user,
                       head_of, keeping_reads, labels_of, run)
@@ -94,6 +109,7 @@ from lap_record import FULL_TRACK, SIMPLE_TRACK
 BRANCH_PREFIX = "epic/"
 TRACKS = (SIMPLE_TRACK, FULL_TRACK)
 TABLE_HEADING = "Handoff:"
+BUDGET_RULE = "budget"
 OUT_OF_SCOPE_SECTION = re.compile(r"^#{1,6}[ \t]*Out[ \t]+of[ \t]+Scope[ \t]*:?[ \t]*(?:\n|\Z)(.*?)(?=^#{1,2}[ \t]|\Z)",
                                   re.MULTILINE | re.DOTALL | re.IGNORECASE)
 OUT_OF_SCOPE_LINE = re.compile(r"\bOut[ \t]+of[ \t]+scope(?:\*\*)?[ \t]*:(?:\*\*)?[ \t]*\S", re.IGNORECASE)
@@ -173,11 +189,19 @@ def out_of_scope_problems(epic: Epic) -> list[str]:
     return []
 
 
+def command_path_problems(settings: settings_reader.Settings, main_tree: Path) -> list[str]:
+    """Each repo settings command that names a repo path missing from the main tree, such as one left behind by a
+    renamed project."""
+    return [f"{missing.owner} {missing.command!r} names {missing.path}, which does not exist in the repo. "
+            f"Run {routes.slash_command('onboard')} to record the command again"
+            for missing in settings.missing_command_paths(main_tree)]
+
+
 def problems_of(epic: Epic, branch_problems: list[str], home: Path, main_tree: Path) -> list[str]:
     """Every reason the epic cannot go to the factory, in the order of the checks."""
     settings = settings_reader.read_settings(home, main_tree)
-    problems = [*problems_while_held(epic, settings), *no_task_problems(epic),
-                *out_of_scope_problems(epic)]
+    problems = [*problems_while_held(epic, settings), *command_path_problems(settings, main_tree),
+                *no_task_problems(epic), *out_of_scope_problems(epic)]
     if FACTORY_LABEL in labels_of(epic.shown):
         problems.append(f"{epic.id} already carries the {FACTORY_LABEL} label, so the factory holds it. Start "
                         f"it with {routes.slash_command('factory')} {epic.id}")
@@ -288,13 +312,49 @@ def table(page: handoff_page.HandoffPage, page_file: Path) -> str:
                       f"Page: {page_file.as_uri()}"])
 
 
-def planned_rules(epic: Epic, preset: str | None) -> rules.Rules:
-    """The epic's factory rules once the handoff has written the preset over the ones it holds."""
-    held = rules.of_epic(epic.shown)
-    if preset is None:
-        return held
-    chosen = rules.PRESETS[preset]
-    return rules.Rules({**held.settings, **chosen.settings}, chosen.guidance or held.guidance)
+def whole_when_whole(dollars: float) -> int | float:
+    """A budget of whole dollars as an int, so that the rule reads 300 and not 300.0."""
+    return int(dollars) if dollars.is_integer() else dollars
+
+
+@dataclass(frozen=True)
+class RulesWanted:
+    """The factory rules the human asked the handoff for: a preset and a budget in dollars, each None when the human
+    gave none."""
+    preset: str | None
+    budget: float | None
+
+    @property
+    def is_empty(self) -> bool:
+        return self.preset is None and self.budget is None
+
+    def problems(self) -> list[str]:
+        """The reasons the human's budget cannot be written; none when the human gave no budget."""
+        if self.budget is None or rules.is_dollars(self.budget):
+            return []
+        return [f"--budget {self.budget} is not a number of dollars above zero. Give the budget in dollars"]
+
+    def planned(self, epic: Epic) -> rules.Rules:
+        """The epic's factory rules once the handoff has written the preset, then the budget, over the ones the epic
+        holds."""
+        held = rules.of_epic(epic.shown)
+        chosen = rules.PRESETS[self.preset] if self.preset is not None else rules.Preset({}, "")
+        settings = {**held.settings, **chosen.settings}
+        if self.budget is not None:
+            settings[BUDGET_RULE] = whole_when_whole(self.budget)
+        return rules.Rules(settings, chosen.guidance or held.guidance)
+
+    def write(self, epic: str, home: Path, main_tree: Path) -> None:
+        """Writes the preset's rules, then the budget, through the rules writer. No handoff rule sets a lap_limit, so
+        the repo's limit stands for the whole ceiling."""
+        if self.is_empty:
+            return
+        repo_limit = settings_reader.read_settings(home, main_tree).lap_limit
+        if self.preset is not None:
+            rules.write_preset(epic, self.preset, repo_limit, main_tree)
+        if self.budget is not None:
+            rules.write_settings(epic, {BUDGET_RULE: whole_when_whole(self.budget)},
+                                 rules.LapCeiling(repo_limit, repo_limit), main_tree)
 
 
 def page_of(epic: Epic, branch: str, areas: dict[str, str], tracks: dict[str, Proposal], held: dict[str, int],
@@ -327,22 +387,25 @@ def check(bead: str, home: Path, main_tree: Path) -> dict:
     proposed, held, made_to_pass = proposals_of(epic), holdout_counts(epic), specs_by_task(epic)
     return {"epic": epic.id, "title": str(epic.shown.get("title") or ""), "branch": branch,
             "spec_task": specs.spec_task_of(epic.shown),
+            "unrun_notes": [note.fields() for note in unrun_notes.notes_of(epic)],
             "tasks": [{"id": task.id, "title": task.title, "status": task.status,
                        "seams": seams_of(task), "demo": demo_of(task), "missing": missing_of(task),
                        "track": proposed[task.id].track, "why": proposed[task.id].why,
                        "holdouts": held.get(task.id, 0), "specs": made_to_pass.get(task.id, [])}
                       for task in epic.tasks],
+            "budget": budget_proposal.propose(len(epic.tasks), home, main_tree).fields(),
             "presets": {name: preset.fields() for name, preset in rules.PRESETS.items()}}
 
 
-def take(bead: str, given_areas: list[str], given_tracks: list[str], preset: str | None, home: Path,
+def take(bead: str, given_areas: list[str], given_tracks: list[str], wanted: RulesWanted, home: Path,
          main_tree: Path) -> dict:
     epic = epic_of(bead, main_tree, RERUN)
     branch, branch_problems = planned_branch(epic, main_tree)
     areas, area_problems = areas_of(given_areas, epic)
     tracks, track_problems = tracks_of(given_tracks, epic, proposals_of(epic))
-    refuse(epic, problems_of(epic, branch_problems, home, main_tree) + area_problems + track_problems)
-    content = page_of(epic, branch, areas, tracks, holdout_counts(epic), planned_rules(epic, preset))
+    refuse(epic, problems_of(epic, branch_problems, home, main_tree) + area_problems + track_problems
+           + wanted.problems())
+    content = page_of(epic, branch, areas, tracks, holdout_counts(epic), wanted.planned(epic))
     page = write_page(content, home, main_tree)
     env = env_as_git_user(main_tree)
     for task in epic.tasks:
@@ -352,12 +415,11 @@ def take(bead: str, given_areas: list[str], given_tracks: list[str], preset: str
         run(["git", "branch", branch, MAIN_REF], main_tree, None)
     if not has_table(epic, main_tree):
         run(["bd", "comment", epic.id, table(content, page)], main_tree, env)
-    if preset is not None:
-        repo_limit = settings_reader.read_settings(home, main_tree).lap_limit
-        rules.write_preset(epic.id, preset, repo_limit, main_tree)
+    wanted.write(epic.id, home, main_tree)
     run(["bd", "label", "add", epic.id, FACTORY_LABEL], main_tree, env)
     return {"epic": epic.id, "branch": branch, "start": branch_head(branch, main_tree),
             "page": str(page), "store": packed_store(main_tree),
+            "unrun_notes": [note.fields() for note in unrun_notes.notes_of(epic)],
             "tasks": [{"id": row.task, "title": row.title, "track": row.track, "why": row.why, "area": row.area,
                        "holdouts": row.holdouts, "specs": list(row.specs), "status": row.state}
                       for row in content.rows]}
@@ -386,6 +448,9 @@ def main(argv: list[str]) -> int:
                         help="flip the proposed track of one task to simple or full")
     taking.add_argument("--preset", choices=sorted(rules.PRESETS),
                         help="the factory rules to give the epic; leave it out to give none")
+    taking.add_argument("--budget", type=float, metavar="DOLLARS",
+                        help="the epic's budget, in dollars at list price; leave it out to keep the machine's "
+                             "default")
     args = parser.parse_args(argv)
 
     try:
@@ -395,7 +460,8 @@ def main(argv: list[str]) -> int:
             if args.mode == "check":
                 printed = check(args.epic, home, main_tree)
             else:
-                printed = take(args.epic, args.area, args.track, args.preset, home, main_tree)
+                printed = take(args.epic, args.area, args.track, RulesWanted(args.preset, args.budget), home,
+                               main_tree)
     except (HandoffError, EpicReadError, CommandError, settings_reader.SettingsError, holdouts.HoldoutsError,
             rules.RulesError, specs.SpecsError, OSError) as error:
         print(f"handoff: {error}", file=sys.stderr)

@@ -7,6 +7,7 @@ import copy
 import json
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 from collections.abc import Iterator, Mapping
@@ -377,27 +378,65 @@ def git_bash_command(script: Path, git: str | None, environ: Mapping[str, str]) 
     return [str(bash), script.as_posix()]
 
 
-def run_test_command(command: str, cwd: Path) -> subprocess.CompletedProcess:
-    """Runs a test command line from the repo settings through Git Bash on Windows and through the shell elsewhere.
+@dataclass(frozen=True)
+class TimedRun:
+    """A test command's finished process, and whether the time limit ended it."""
+    done: subprocess.CompletedProcess
+    timed_out: bool
 
-    It has no timeout, because a test suite can run far longer than any git or bd command.
-    """
+
+def end_process_tree(process: subprocess.Popen) -> None:
+    """Kills the process and everything it started, so that no grandchild keeps the output pipes open."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, check=False)
+    else:
+        os.killpg(process.pid, signal.SIGKILL)
+
+
+def communicate_within(arguments: str | list[str], cwd: Path, shell: bool, seconds_limit: float | None) -> TimedRun:
+    """Runs the process and collects its output, ending it and everything it started when `seconds_limit` passes.
+    With no limit it waits as long as the process runs. The process leads its own session when there is a limit, so
+    that one kill reaches the suite's children."""
+    own_session = os.name != "nt" and seconds_limit is not None
+    with subprocess.Popen(arguments, cwd=cwd, shell=shell, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          encoding="utf-8", errors="replace", start_new_session=own_session) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=seconds_limit)
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            end_process_tree(process)
+            stdout, stderr = process.communicate()
+            timed_out = True
+        return TimedRun(subprocess.CompletedProcess(arguments, process.returncode, stdout, stderr), timed_out)
+
+
+def run_test_command_within(command: str, cwd: Path, seconds_limit: float | None) -> TimedRun:
+    """Runs a test command line from the repo settings through Git Bash on Windows and through the shell elsewhere,
+    and ends it when `seconds_limit` seconds have passed; None waits for it however long it runs."""
     try:
         if os.name != "nt":
-            return subprocess.run(command, cwd=cwd, shell=True, capture_output=True, text=True,
-                                  encoding="utf-8", errors="replace")
+            return communicate_within(command, cwd, True, seconds_limit)
         with tempfile.TemporaryDirectory(prefix="jidoka-tests-") as folder:
             arguments = git_bash_command(test_script(command, Path(folder)), shutil.which("git"), os.environ)
-            return subprocess.run(arguments, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-                                  errors="replace")
+            return communicate_within(arguments, cwd, False, seconds_limit)
     except OSError as error:
         raise CommandError(f"cannot run the tests: {error}") from error
 
 
-def run_finished(command: str, cwd: Path) -> Finished:
-    """Runs a test command line, as run_test_command does, and gives how it exited and what it printed: standard output,
-    then standard error. A newline separates them when standard output ends without one, because the summary lines
-    that runner_summary reads are anchored at the start of a line."""
-    done = run_test_command(command, cwd)
+def run_test_command(command: str, cwd: Path) -> subprocess.CompletedProcess:
+    """Runs a test command line from the repo settings, as run_test_command_within does, with no time limit, because
+    a test suite can run far longer than any git or bd command."""
+    return run_test_command_within(command, cwd, None).done
+
+
+def finished_of(done: subprocess.CompletedProcess) -> Finished:
+    """How the process exited and what it printed: standard output, then standard error. A newline separates them when
+    standard output ends without one, because the summary lines that runner_summary reads are anchored at the start of
+    a line."""
     separator = "\n" if done.stdout and not done.stdout.endswith("\n") else ""
     return Finished(done.returncode, f"{done.stdout}{separator}{done.stderr}")
+
+
+def run_finished(command: str, cwd: Path) -> Finished:
+    """Runs a test command line, as run_test_command does, and gives how it exited and what it printed."""
+    return finished_of(run_test_command(command, cwd))

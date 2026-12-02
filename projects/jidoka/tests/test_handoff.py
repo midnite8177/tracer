@@ -112,6 +112,10 @@ class HandoffCase(unittest.TestCase):
     def shown(self, bead: str) -> dict:
         return json.loads(fixture.run([self.bd, "show", bead, "--json"], self.repo))[0]
 
+    def rule_metadata(self, epic: str) -> dict:
+        return {key: value for key, value in (self.shown(epic).get("metadata") or {}).items()
+                if key.startswith("rules.")}
+
     def comments(self, bead: str) -> list[dict]:
         return json.loads(fixture.run([self.bd, "comments", bead, "--json"], self.repo) or "[]") or []
 
@@ -229,10 +233,6 @@ class HandoffPacksTheStoreTests(HandoffCase):
 
 
 class HandoffPresetTests(HandoffCase):
-    def rule_metadata(self, epic: str) -> dict:
-        return {key: value for key, value in (self.shown(epic).get("metadata") or {}).items()
-                if key.startswith("rules.")}
-
     def test_taking_with_the_improvement_epic_preset_writes_its_rules_with_one_comment_each_before_the_label(self):
         epic, _ = self.new_epic()
         task = self.new_task_under(epic)
@@ -278,6 +278,128 @@ class HandoffPresetTests(HandoffCase):
         self.assertEqual(3, len(self.comments(epic)))
 
 
+class HandoffBudgetTests(HandoffCase):
+    ELSEWHERE = "/some/other/repo"
+
+    def new_epic_of(self, count: int) -> tuple[str, list[str]]:
+        epic, _ = self.new_epic()
+        return epic, [self.new_task_under(epic) for _ in range(count)]
+
+    def home_with_ledger(self, spent: list[tuple[str, str, str | None, float]]) -> Path:
+        """A new home that holds the shop's settings and a ledger with one row for each (repo, epic, task, dollars)."""
+        sys.path.insert(0, str(PLUGIN / "scripts"))
+        import ledger
+        from prices import NO_TOKENS
+        home = self.new_home(f"home-{self.count}-{len(spent)}-{id(spent)}")
+        self.write_settings(home, [shop_app()])
+        for repo, epic, task, dollars in spent:
+            ledger.write(home, ledger.Row(at=1, repo=repo, epic=epic, task=task, lap=None, stage="build",
+                                          try_number=None, track=None, tier=None, harness=None, model=None,
+                                          effort=None, agent=None, used=NO_TOKENS, dollars=dollars,
+                                          wall_seconds=0, outcome="done"))
+        return home
+
+    def history(self, repo: str, tasks: int, task_dollars: float, pass_dollars: float) -> list:
+        """One finished epic of the repo: a row of task_dollars for each task, and one row of its passes."""
+        rows = [(repo, "past-epic", f"past-task-{number}", task_dollars) for number in range(tasks)]
+        return [*rows, (repo, "past-epic", None, pass_dollars)]
+
+    def proposed_by(self, home: Path, epic: str) -> dict:
+        done = self.handoff_in(home, "check", epic)
+        self.assertEqual(0, done.returncode, done.stderr)
+        return json.loads(done.stdout)["budget"]
+
+    def test_with_no_ledger_check_proposes_a_fixed_figure_for_each_task(self):
+        epic, _ = self.new_epic_of(3)
+
+        self.assertEqual({"proposed": 45, "per_task": 15.0, "tasks": 3, "basis": "fixed"},
+                         self.proposed_by(self.home, epic))
+
+    def test_with_enough_history_check_proposes_the_ledgers_spend_per_task_times_the_tasks(self):
+        home = self.home_with_ledger(self.history(str(self.repo), 6, 20.0, 60.0))
+        epic, _ = self.new_epic_of(20)
+
+        self.assertEqual({"proposed": 600, "per_task": 30.0, "tasks": 20, "basis": "ledger"},
+                         self.proposed_by(home, epic))
+
+    def test_the_proposal_rounds_up_to_a_whole_dollar(self):
+        home = self.home_with_ledger(self.history(str(self.repo), 6, 10.0, 5.0))
+        epic, _ = self.new_epic_of(3)
+
+        self.assertEqual({"proposed": 33, "per_task": 10.83, "tasks": 3, "basis": "ledger"},
+                         self.proposed_by(home, epic))
+
+    def test_a_ledger_with_too_few_tasks_gives_the_fixed_figure(self):
+        home = self.home_with_ledger(self.history(str(self.repo), 4, 100.0, 100.0))
+        epic, _ = self.new_epic_of(2)
+
+        self.assertEqual({"proposed": 30, "per_task": 15.0, "tasks": 2, "basis": "fixed"},
+                         self.proposed_by(home, epic))
+
+    def test_the_spend_of_another_repo_does_not_count(self):
+        home = self.home_with_ledger(self.history(self.ELSEWHERE, 6, 100.0, 100.0))
+        epic, _ = self.new_epic_of(2)
+
+        self.assertEqual("fixed", self.proposed_by(home, epic)["basis"])
+
+    def test_check_with_no_ledger_leaves_no_ledger_file_behind(self):
+        home = self.new_home(f"home-no-ledger-{self.count}")
+        self.write_settings(home, [shop_app()])
+        epic, _ = self.new_epic_of(1)
+
+        self.proposed_by(home, epic)
+
+        self.assertFalse((home / "ledger.sqlite").exists())
+
+    def test_taking_with_a_budget_sets_the_epics_budget_rule_with_one_comment(self):
+        epic, [task] = self.new_epic_of(1)
+
+        done = self.handoff("take", epic, "--area", f"{task}=till", "--budget", "120")
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual({"rules.budget": 120}, self.rule_metadata(epic))
+        self.assertEqual(1, len([comment for comment in self.comments(epic)
+                                 if comment["text"].startswith("Factory rules: budget set to 120")]))
+        self.assertIn("factory", self.shown(epic).get("labels", []))
+
+    def test_a_budget_in_cents_is_kept_as_given(self):
+        epic, [task] = self.new_epic_of(1)
+
+        done = self.handoff("take", epic, "--area", f"{task}=till", "--budget", "12.5")
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual({"rules.budget": 12.5}, self.rule_metadata(epic))
+
+    def test_the_budget_follows_a_preset_s_rules(self):
+        epic, [task] = self.new_epic_of(1)
+
+        done = self.handoff("take", epic, "--area", f"{task}=till", "--preset", "bug-epic", "--budget", "75")
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(75, self.rule_metadata(epic)["rules.budget"])
+        self.assertEqual(True, self.rule_metadata(epic)["rules.discovered_bugs_into_epic"])
+
+    def test_the_handoff_page_shows_the_budget_among_the_rules(self):
+        epic, [task] = self.new_epic_of(1)
+
+        done = self.handoff("take", epic, "--area", f"{task}=till", "--budget", "120")
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        page = Path(json.loads(done.stdout)["page"]).read_text(encoding="utf-8")
+        self.assertIn("budget", page)
+        self.assertIn("120", page)
+
+    def test_take_refuses_a_budget_that_is_not_dollars_above_zero_and_writes_nothing(self):
+        epic, name = self.new_epic()
+        task = self.new_task_under(epic)
+
+        done = self.handoff("take", epic, "--area", f"{task}=till", "--budget", "0")
+
+        self.assertEqual(1, done.returncode)
+        self.assertIn("--budget", done.stderr)
+        self.assert_nothing_written(epic, [task], name)
+
+
 class HandoffCheckTests(HandoffCase):
     def test_check_prints_the_epic_branch_and_each_task_with_its_seams_and_writes_nothing(self):
         epic, name = self.new_epic()
@@ -293,9 +415,91 @@ class HandoffCheckTests(HandoffCase):
                                      "why": "no holdouts, one seam, no public API or type", "holdouts": 0,
                                      "specs": []}],
                           "spec_task": "",
+                          "unrun_notes": [],
+                          "budget": {"proposed": 15, "per_task": 15.0, "tasks": 1, "basis": "fixed"},
                           "presets": PRESETS},
                          json.loads(done.stdout))
         self.assert_nothing_written(epic, [task], name)
+
+
+class HandoffUnrunNotesTests(HandoffCase):
+    """The factory runs no command outside its stages, so a note that asks for one after a task or the epic lands is
+    named for the human."""
+
+    def task_saying(self, epic: str, note: str) -> str:
+        type(self).count += 1
+        return self.create(f"Read the card {self.count}", "--type=task", "--parent", epic, "--description",
+                           f"{SEAMS}\n{note}\n")
+
+    def unrun_notes(self, epic: str) -> list[dict]:
+        done = self.handoff("check", epic)
+        self.assertEqual(0, done.returncode, done.stderr)
+        return json.loads(done.stdout)["unrun_notes"]
+
+    def test_a_task_note_that_asks_for_a_command_after_the_task_lands_is_named_with_what_happens_to_it(self):
+        epic, _ = self.new_epic()
+        task = self.task_saying(epic, "Run the soak harness after this task lands.")
+
+        notes = self.unrun_notes(epic)
+
+        self.assertEqual([task], [note["source"] for note in notes])
+        self.assertEqual("Run the soak harness after this task lands.", notes[0]["note"])
+        self.assertIn("the factory will not run it", notes[0]["what_happens"])
+
+    def test_an_epic_note_that_asks_for_a_command_once_the_epic_lands_is_named_with_the_epic_as_its_source(self):
+        type(self).count += 1
+        spec = f"{OUT_OF_SCOPE}\n\n## Notes\nOnce the epic lands, execute `make soak` against main.\n"
+        epic = self.create(f"Take card payments {self.count}!", "--type=epic", "--description", spec)
+        self.new_task_under(epic)
+
+        notes = self.unrun_notes(epic)
+
+        self.assertEqual([(epic, "Once the epic lands, execute `make soak` against main.")],
+                         [(note["source"], note["note"]) for note in notes])
+
+    def test_each_note_is_named_when_a_description_holds_several_in_one_paragraph(self):
+        epic, _ = self.new_epic()
+        task = self.task_saying(epic, "Build the reader. After landing, run the soak harness. Then run `make "
+                                      "bench` when the task merges.")
+
+        notes = self.unrun_notes(epic)
+
+        self.assertEqual([(task, "After landing, run the soak harness."),
+                          (task, "Then run `make bench` when the task merges.")],
+                         [(note["source"], note["note"]) for note in notes])
+
+    def test_a_note_that_wraps_onto_the_next_line_is_named_whole(self):
+        epic, _ = self.new_epic()
+        task = self.task_saying(epic, "Run the soak harness\nafter this task lands.")
+
+        notes = self.unrun_notes(epic)
+
+        self.assertEqual([(task, "Run the soak harness after this task lands.")],
+                         [(note["source"], note["note"]) for note in notes])
+
+    def test_a_note_that_asks_for_a_command_before_landing_or_for_no_command_is_not_named(self):
+        epic, _ = self.new_epic()
+        self.task_saying(epic, "Run the soak harness before the task lands. The task lands after review. "
+                               "Do not run anything after it lands.")
+
+        self.assertEqual([], self.unrun_notes(epic))
+
+    def test_a_closed_task_s_note_is_not_named(self):
+        epic, _ = self.new_epic()
+        self.new_task_under(epic)
+        closed = self.task_saying(epic, "Run the soak harness after this task lands.")
+        fixture.run([self.bd, "close", closed, "--reason", "built at the bench"], self.repo)
+
+        self.assertEqual([], self.unrun_notes(epic))
+
+    def test_a_note_does_not_stop_the_handoff_and_take_prints_it_too(self):
+        epic, _ = self.new_epic()
+        task = self.task_saying(epic, "Run the soak harness after this task lands.")
+
+        done = self.handoff("take", epic, "--area", f"{task}=till")
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual([task], [note["source"] for note in json.loads(done.stdout)["unrun_notes"]])
 
 
 class HandoffReadsEachBeadOnceTests(HandoffCase):
@@ -640,12 +844,21 @@ class HandoffRefusalTests(HandoffCase):
         self.assertIn(". Run /jidoka:onboard to record them", done.stderr)
         self.assert_nothing_written(epic, [task], name)
 
-    def test_refuses_while_an_app_has_no_test_command_and_says_how_to_record_one(self):
-        epic, name = self.new_epic()
-        task = self.new_task_under(epic)
+    def untested_editor_home(self) -> Path:
         home = self.new_home(f"untested-home-{self.count}")
         editor = {**shop_app(), "name": "editor", "test": None, "test_target": None}
         self.write_settings(home, [shop_app(), editor])
+        return home
+
+    def task_about(self, epic: str, app: str) -> str:
+        type(self).count += 1
+        return self.create(f"Read the card {self.count}", "--type=task", "--parent", epic, "--description",
+                           f"{SEAMS}\nThe change is in the {app} app.\n")
+
+    def test_refuses_while_an_app_a_task_changes_has_no_test_command_and_says_how_to_record_one(self):
+        epic, name = self.new_epic()
+        task = self.task_about(epic, "editor")
+        home = self.untested_editor_home()
 
         done = self.handoff_in(home, "take", epic, "--area", f"{task}=till")
 
@@ -653,6 +866,89 @@ class HandoffRefusalTests(HandoffCase):
         self.assertIn("the app editor has no test command, so the factory cannot test its work. Build a test "
                       "project for it at the bench, then run /jidoka:onboard to record its command", done.stderr)
         self.assert_nothing_written(epic, [task], name)
+
+    def test_accepts_an_epic_whose_tasks_change_only_apps_that_have_a_test_command(self):
+        epic, _ = self.new_epic()
+        task = self.task_about(epic, "shop")
+        home = self.untested_editor_home()
+
+        done = self.handoff_in(home, "take", epic, "--area", f"{task}=till")
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertNotIn("editor", done.stderr)
+
+    def test_refuses_while_an_app_a_holdout_is_of_has_no_test_command_though_no_task_names_it(self):
+        epic, name = self.new_epic()
+        task = self.task_about(epic, "shop")
+        home = self.untested_editor_home()
+        self.write_holdouts(epic, [{"app": "editor", "tasks": [task], "scenario": SCENARIO}])
+
+        done = self.handoff_in(home, "take", epic, "--area", f"{task}=till")
+
+        self.assertEqual(1, done.returncode)
+        self.assertIn("the app editor has no test command, so the factory cannot test its work", done.stderr)
+        self.assert_nothing_written(epic, [task], name)
+
+    def test_refuses_a_run_command_whose_option_value_names_a_repo_path_that_does_not_exist(self):
+        epic, name = self.new_epic()
+        task = self.new_task_under(epic)
+        app = {**shop_app(), "run": "dotnet run --project=projects/old-till/Till.csproj"}
+        home = self.stale_home([app], [])
+
+        done = self.handoff_in(home, "take", epic, "--area", f"{task}=till")
+
+        self.assertEqual(1, done.returncode)
+        self.assertIn("names projects/old-till/Till.csproj, which does not exist in the repo", done.stderr)
+        self.assert_nothing_written(epic, [task], name)
+
+    def test_accepts_a_build_command_that_writes_to_an_output_folder_a_clean_checkout_lacks(self):
+        epic, _ = self.new_epic()
+        task = self.new_task_under(epic)
+        app = {**shop_app(), "build": "dotnet build -o artifacts/bin", "run": "dotnet run --output=artifacts/run"}
+        home = self.stale_home([app], [])
+
+        done = self.handoff_in(home, "take", epic, "--area", f"{task}=till")
+
+        self.assertEqual(0, done.returncode, done.stderr)
+
+    def stale_home(self, apps: list, worker_commands: list) -> Path:
+        home = self.new_home(f"stale-home-{self.count}")
+        settings = {"lap_test_scope": "targeted", "worker_commands": worker_commands, "slot_use": None,
+                    "lap_limit": 1, "apps": apps}
+        fixture.write_repo_settings(self.repo, home, settings)
+        return home
+
+    def test_refuses_a_command_that_names_a_repo_path_that_does_not_exist_and_names_the_command_and_the_path(self):
+        epic, name = self.new_epic()
+        task = self.new_task_under(epic)
+        (self.repo / "projects" / "till").mkdir(parents=True, exist_ok=True)
+        (self.repo / "projects" / "till" / "ok.py").write_text("", encoding="utf-8")
+        app = {**shop_app(), "run": "dotnet run --project projects/old-till/Till.csproj",
+               "test": "make -C projects/till test"}
+        home = self.stale_home([app], ["python3 projects/old-till/check.py", "python3 projects/till/ok.py --force"])
+
+        done = self.handoff_in(home, "take", epic, "--area", f"{task}=till")
+
+        self.assertEqual(1, done.returncode)
+        self.assertIn("the run command of the app shop 'dotnet run --project projects/old-till/Till.csproj' "
+                      "names projects/old-till/Till.csproj, which does not exist in the repo", done.stderr)
+        self.assertIn("the worker command 'python3 projects/old-till/check.py' names projects/old-till/check.py, "
+                      "which does not exist in the repo", done.stderr)
+        self.assertNotIn("the test command", done.stderr)
+        self.assertNotIn("ok.py", done.stderr)
+        self.assert_nothing_written(epic, [task], name)
+
+    def test_accepts_commands_whose_paths_exist_and_whose_other_words_only_look_like_paths(self):
+        epic, _ = self.new_epic()
+        task = self.new_task_under(epic)
+        (self.repo / "projects" / "till").mkdir(parents=True, exist_ok=True)
+        app = {**shop_app(), "run": "TMPDIR=/tmp python3 projects/till --url http://localhost:5000/x",
+               "test": "python3 -m unittest discover -s ./projects/till/ -k 'a/b*'"}
+        home = self.stale_home([app], ["git diff --stat main/..."])
+
+        done = self.handoff_in(home, "take", epic, "--area", f"{task}=till")
+
+        self.assertEqual(0, done.returncode, done.stderr)
 
     def test_refuses_a_holdout_that_names_a_task_outside_the_epic(self):
         epic, name = self.new_epic()

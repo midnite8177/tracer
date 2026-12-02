@@ -181,6 +181,34 @@ class MergeLandsTheEpicTests(GateCase):
         self.assertEqual(main_before, git(self.repo, "rev-parse", "main"))
 
 
+class MergeAttributionTests(GateCase):
+    TRAILER = "Co-Authored-By: Claude <noreply@anthropic.com>"
+
+    def ask_for_attribution(self) -> None:
+        fixture.write_repo_settings(self.repo, self.home, {"commit_attribution": True})
+        self.addCleanup(fixture.write_repo_settings, self.repo, self.home, {"commit_attribution": False})
+
+    def landed_message(self) -> str:
+        return git(self.repo, "log", "-1", "--format=%B", "main")
+
+    def test_merge_drops_the_attribution_trailer_when_the_repo_settings_say_nothing_of_it(self):
+        epic, _, _ = self.epic_at_the_gate()
+
+        done = self.merge(epic, f"{MESSAGE}\n\n{self.TRAILER}")
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(MESSAGE, self.landed_message())
+
+    def test_merge_keeps_the_attribution_trailer_when_the_repo_settings_ask_for_it(self):
+        epic, _, _ = self.epic_at_the_gate()
+        self.ask_for_attribution()
+
+        done = self.merge(epic, f"{MESSAGE}\n\n{self.TRAILER}")
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(f"{MESSAGE}\n\n{self.TRAILER}", self.landed_message())
+
+
 class MergeValidationTests(GateCase):
     def test_merge_runs_no_tests_when_main_has_not_moved_since_validation(self):
         epic, _, _ = self.epic_at_the_gate()

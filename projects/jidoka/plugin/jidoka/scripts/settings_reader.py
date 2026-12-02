@@ -18,13 +18,21 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 import routes
+import target_placeholder
 
 GIT_TIMEOUT_SECONDS = 30
+DEFAULT_SUITE_SECONDS_LIMIT = 1800.0
+VALIDATION_SLACK_SECONDS = 600
+SPEC_SECONDS_LIMIT = "spec_seconds_limit"
+SUITE_SECONDS_LIMIT = "suite_seconds_limit"
+SECONDS_LIMIT_KEYS = (SPEC_SECONDS_LIMIT, SUITE_SECONDS_LIMIT)
 GLOSSARY_AND_ADRS = "glossary_and_adrs"
 COMMITTED, PRIVATE = "committed", "private"
 DOC_PATH_KEYS = ["glossary", "adrs"]
@@ -32,7 +40,7 @@ LIZARD_LIMITS = "lizard_limits"
 LIZARD_METRICS = ("ccn", "length", "arguments")
 DEFAULT_LIZARD_LIMITS = {"ccn": 15, "length": 80, "arguments": 6}
 APP_KEYS = ["name", "kind", "way_in", "build", "run", "test", "test_full", "test_target", "hand_run", "acceptance",
-            "spec_command", "spec_target", "spec_seconds_limit"]
+            "spec_command", "spec_target", *SECONDS_LIMIT_KEYS]
 HAND_RUN_KEYS = ["name", "exclusion", "command", "reason"]
 NO_TESTS = "an app with no test command has null for test, test_target and test_full, and [] for hand_run"
 TEST_SCOPES = ["targeted", "full"]
@@ -41,9 +49,15 @@ BUILT_IN_COMMANDS_FILE = "built_in_commands.json"
 GIVEN_KEYS = ["lap_test_scope", "worker_commands", "slot_use", "lap_limit", "apps"]
 DOCS_DEFAULTS = {"glossary": "GLOSSARY.md", "adrs": "docs/adr", GLOSSARY_AND_ADRS: COMMITTED}
 RULE_CONFLICTS = "rule_conflicts"
-DEFAULTS = {**DOCS_DEFAULTS, RULE_CONFLICTS: [], LIZARD_LIMITS: DEFAULT_LIZARD_LIMITS}
+COMMIT_ATTRIBUTION = "commit_attribution"
+DEFAULTS = {**DOCS_DEFAULTS, RULE_CONFLICTS: [], LIZARD_LIMITS: DEFAULT_LIZARD_LIMITS, COMMIT_ATTRIBUTION: False}
 RULE_CONFLICT_KEYS = ["repo_rule", "written_in", "overrules"]
 WORD = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+NOT_A_PLAIN_PATH = re.compile(r"[*?\[\]{}<>$~=:|&;()]|\.\.")
+OUTPUT_OPTIONS = frozenset({"-o", "--output", "--out", "--outdir", "--out-dir", "--output-dir", "--outputdir",
+                            "--results-directory", "--artifacts-path", "--dest", "--destdir"})
+REDIRECT = re.compile(r"\d*>>?")
+ATTRIBUTION_TRAILER = re.compile(r"\s*co-authored-by:", re.IGNORECASE)
 LOADING_NAMES = ("PATH", "SHELL", "HOME", "IFS", "ENV")
 LOADING_PREFIXES = ("LD_", "DYLD_", "BASH_", "PYTHON", "NODE_", "RUBY", "PERL", "JAVA", "_JAVA", "JIDOKA_")
 
@@ -63,9 +77,11 @@ class HandRun:
 
 @dataclass(frozen=True)
 class SuiteCommand:
-    """One command of the full suite, and the app whose tests it runs."""
+    """One command of the full suite, the app whose tests it runs, and the seconds it may run before a run of it is
+    ended."""
     app: str
     command: str
+    seconds_limit: float
 
 
 @dataclass(frozen=True)
@@ -84,7 +100,8 @@ class App:
     hand_run is empty when every test of the app runs in the full suite. spec_command runs every acceptance spec of
     the app, and spec_target follows it to run one, with one <...> placeholder for the spec's name. spec_seconds_limit
     is how many seconds a validation's run of the app's specs may take before acceptance shows the slowest specs and
-    a design finding names the protocol driver."""
+    a design finding names the protocol driver. suite_seconds_limit is how many seconds a run of the app's full-suite
+    command may take before validation ends it and reports it timed out; None means the default."""
     name: str
     kind: str | None
     build: str | None
@@ -97,6 +114,7 @@ class App:
     spec_command: str | None
     spec_target: str | None
     spec_seconds_limit: float | None
+    suite_seconds_limit: float | None
     hand_run: tuple[HandRun, ...]
 
     @property
@@ -108,10 +126,35 @@ class App:
 
     @property
     def targeted_command(self) -> str | None:
-        """The test command followed by the test_target, its placeholder left in; None when either is missing."""
-        if self.test is None or self.test_target is None:
+        """The test command followed by the test_target, its placeholder left in; the test command alone for an app
+        whose test takes no filter and so has no test_target; None for an app with no test command."""
+        if self.test is None:
             return None
-        return f"{self.test} {self.test_target}"
+        return self.test if self.test_target is None else f"{self.test} {self.test_target}"
+
+    def targeted_command_for(self, test_filter: str) -> str | None:
+        """The command that runs the tests the filter selects: the test command followed by the test_target with the
+        filter in its one placeholder, quoted for the shell. An app whose test takes no filter, with no test_target or
+        one with no placeholder, gets its targeted command as it is, and the filter is ignored. None for an app with no
+        test command; raises SettingsError for a test_target with more than one placeholder."""
+        command, target = self.targeted_command, self.test_target
+        if command is None or target is None:
+            return command
+        count = placeholder_count(target)
+        if count > 1:
+            raise SettingsError(too_many_placeholders(f"the test_target of app {self.name!r}", target, count))
+        if count == 0:
+            return command
+        return f"{self.test} {target_placeholder.filled(target, test_filter)}"
+
+
+@dataclass(frozen=True)
+class MissingPath:
+    """A repo path that a stored command names and that does not exist. owner says whose command it is, such as
+    "the run command of the app shop"."""
+    owner: str
+    command: str
+    path: str
 
 
 @dataclass(frozen=True)
@@ -119,7 +162,8 @@ class Settings:
     """The settings stored for one repo on this machine, checked once as they were read. worker_commands is empty
     and lap_limit is 0 when the repo has none. The full suite, the untested apps and the hand-run groups are worked
     out from the apps each time they are asked for, so a change to an app's test command reaches every script at
-    once."""
+    once. commit_attribution is True only when the settings say so, so a repo with no such setting drops the
+    attribution trailers from the commits it lands."""
     path: Path
     apps: tuple[App, ...]
     app_problems: dict[str, tuple[str, ...]]
@@ -128,6 +172,7 @@ class Settings:
     lap_limit: int
     lizard_limits: dict[str, int]
     private_docs: tuple[str, ...]
+    commit_attribution: bool
 
     def find_app(self, name: str) -> App | None:
         """The first app that has the name, or None when none has it."""
@@ -147,23 +192,121 @@ class Settings:
         return found
 
     def full_suite(self) -> tuple[SuiteCommand, ...]:
-        """The full-suite command of every app that has a test command, with the app, in app order; raises
-        SettingsError when no app has one."""
-        commands = tuple(SuiteCommand(app.name, command) for app in self.apps
-                         if (command := app.full_suite_command) is not None)
+        """The full-suite command of every app that has a test command, with the app and the seconds it may run (the
+        app's `suite_seconds_limit`, else the default), in app order; raises SettingsError when no app has one."""
+        commands = tuple(SuiteCommand(app.name, command, app.suite_seconds_limit or DEFAULT_SUITE_SECONDS_LIMIT)
+                         for app in self.apps if (command := app.full_suite_command) is not None)
         if not commands:
             raise SettingsError(f"no app in {self.path} has a test command, so the repo has no full suite. "
                                 f"Run {routes.slash_command('onboard')} to record one")
         return commands
 
+    def validation_wait_seconds(self) -> float:
+        """The longest a call that runs validation may take: every full-suite command's limit and every app's
+        `spec_seconds_limit` summed, plus the time that worktrees, merges and records take. A host ends a foreground
+        call long before this, so the caller runs it in the background with a timeout of this long."""
+        specs = sum(app.spec_seconds_limit or 0 for app in self.apps if app.acceptance is not None)
+        return sum(command.seconds_limit for command in self.full_suite()) + specs + VALIDATION_SLACK_SECONDS
+
+    def commit_message(self, message: str) -> str:
+        """The message a landing commits, as given when the repo keeps attribution trailers, else without them."""
+        return message if self.commit_attribution else without_attribution_trailers(message)
+
     def untested_apps(self) -> tuple[str, ...]:
         """The names of the apps with no test command, in app order."""
         return tuple(app.name for app in self.apps if app.test is None)
+
+    def untested_apps_named_in(self, texts: Iterable[str]) -> tuple[str, ...]:
+        """The apps with no test command whose name one of the texts holds as a whole word, in app order. A bead
+        names the apps its work changes in its title and description, and the settings give an app no folder to
+        match a diff against."""
+        return names_held_by(self.untested_apps(), texts)
+
+    def missing_command_paths(self, repo: Path) -> tuple[MissingPath, ...]:
+        """Every repo path that a command of the settings names and that does not exist in the repo, with the
+        command, in settings order: each app's build, run, test, test_full, test_target, spec_command, spec_target
+        and hand-run commands, then the worker commands. An app's way_in is prose, so it is not read."""
+        named = [(f"the {key} command of the app {app.name}", command)
+                 for app in self.apps for key, command in app_command_fields(app) if command is not None]
+        named += [(f"the hand-run command of the app {app.name}", group.command)
+                  for app in self.apps for group in app.hand_run]
+        named += [("the worker command", command) for command in self.worker_commands]
+        return tuple(MissingPath(owner, command, path) for owner, command in named
+                     for path in repo_paths_in(command) if not (repo / path).exists())
 
     def hand_run(self) -> tuple[HandRunGroup, ...]:
         """The hand-run groups of every app, in app order, each with the app's name."""
         return tuple(HandRunGroup(app.name, group.name, group.reason, group.command)
                      for app in self.apps for group in app.hand_run)
+
+
+def without_attribution_trailers(message: str) -> str:
+    """The message without the Co-Authored-By lines of its last paragraph, the trailer block, whatever their case.
+
+    A paragraph that held only such lines goes with them, and so does the blank line before it.
+    """
+    lines = message.rstrip().splitlines()
+    start = len(lines)
+    while start > 0 and lines[start - 1].strip():
+        start -= 1
+    block = [line for line in lines[start:] if not ATTRIBUTION_TRAILER.match(line)]
+    if start == 0 or block:
+        return "\n".join([*lines[:start], *block])
+    return "\n".join(lines[:start]).rstrip()
+
+
+def placeholder_count(target: str) -> int:
+    return len(target_placeholder.PLACEHOLDER.findall(target))
+
+
+def too_many_placeholders(owner: str, target: str, count: int) -> str:
+    return f"{owner} is {target!r}, which needs at most one <...> placeholder for the filter and has {count}"
+
+
+def names_held_by(names: Iterable[str], texts: Iterable[str]) -> tuple[str, ...]:
+    """The names that one of the texts holds as a whole word, ignoring case, in the order of the names. A hyphen
+    joins words, so an app named jidoka is not named by the text jidoka-ui."""
+    held = [text.lower() for text in texts]
+    return tuple(name for name in names
+                 if any(re.search(rf"(?<![\w-]){re.escape(name.lower())}(?![\w-])", text) for text in held))
+
+
+def app_command_fields(app: App) -> list[tuple[str, str | None]]:
+    """The fields of an app that hold command words, each with its key."""
+    return [("build", app.build), ("run", app.run), ("test", app.test), ("test_full", app.test_full),
+            ("test_target", app.test_target), ("spec_command", app.spec_command),
+            ("spec_target", app.spec_target)]
+
+
+def is_plain_repo_path(word: str) -> bool:
+    return "/" in word and "://" not in word and not NOT_A_PLAIN_PATH.search(word) and is_repo_path(word)
+
+
+def repo_paths_in(command: str) -> list[str]:
+    """The words of a command that read as a path inside the repo: a relative word with a slash in it and no URL,
+    placeholder, glob, variable or assignment, which a person would not write as a plain path. The value of an
+    option counts, whether it follows the option as `--project=path` or as `--project path`. A destination the
+    command writes, which a clean checkout lacks, does not: the value of an output option such as `-o` and the word
+    after a redirect."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    found: list[str] = []
+    destination_follows = False
+    for word in words:
+        was_destination, destination_follows = destination_follows, False
+        if word.startswith("-"):
+            option, joined, value = word.partition("=")
+            destination_follows = option in OUTPUT_OPTIONS and not joined
+            candidate = value if joined and option not in OUTPUT_OPTIONS else ""
+        elif REDIRECT.fullmatch(word):
+            destination_follows, candidate = True, ""
+        else:
+            candidate = "" if was_destination else word
+        if candidate and is_plain_repo_path(candidate):
+            found.append(candidate)
+    return found
 
 
 def is_loading_name(name: str) -> bool:
@@ -290,11 +433,12 @@ def hand_run_of(app: dict) -> tuple[HandRun, ...]:
 
 
 def app_of(entry: dict) -> App:
+    limits = {key: limit_of(entry.get(key)) for key in SECONDS_LIMIT_KEYS}
     return App(str(entry.get("name") or ""), text_of(entry.get("kind")), text_of(entry.get("build")),
                text_of(entry.get("run")), text_of(entry.get("test")), text_of(entry.get("test_full")),
                text_of(entry.get("test_target")), text_of(entry.get("way_in")), text_of(entry.get("acceptance")),
                text_of(entry.get("spec_command")), text_of(entry.get("spec_target")),
-               limit_of(entry.get("spec_seconds_limit")), hand_run_of(entry))
+               limits[SPEC_SECONDS_LIMIT], limits[SUITE_SECONDS_LIMIT], hand_run_of(entry))
 
 
 def apps_of(settings: dict) -> list[App]:
@@ -342,7 +486,7 @@ def settings_of(stored: dict, path: Path) -> Settings:
                     tuple(command for command in commands if isinstance(command, str))
                     if isinstance(commands, list) else (),
                     text_of(stored.get("slot_use")), limit if is_positive_whole(limit) else 0,
-                    lizard_limits_of(stored), private_doc_paths(stored))
+                    lizard_limits_of(stored), private_doc_paths(stored), stored.get(COMMIT_ATTRIBUTION) is True)
 
 
 def app_problems(index: int, app: object) -> list[str]:
@@ -366,8 +510,8 @@ def app_problems(index: int, app: object) -> list[str]:
     if not (app.get("acceptance") is None or is_repo_path(app["acceptance"])):
         problems.append(f"{label} has an acceptance that is neither a folder inside the repo nor null")
     problems += spec_command_problems(label, app)
-    if app.get("spec_seconds_limit") is not None and not is_positive_number(app["spec_seconds_limit"]):
-        problems.append(f"{label} has a spec_seconds_limit that is neither a number of seconds above zero nor null")
+    problems += [f"{label} has a {key} that is neither a number of seconds above zero nor null"
+                 for key in SECONDS_LIMIT_KEYS if app.get(key) is not None and not is_positive_number(app[key])]
     command_problems = test_command_problems(label, app)
     problems += command_problems
     if "hand_run" not in app:
@@ -398,7 +542,8 @@ def test_command_problems(label: str, app: dict) -> list[str]:
     problems = []
     for key in ("test", "test_target"):
         if key not in app:
-            problems.append(f"{label} has no {key}; use null when the app has no test command")
+            problems.append(f"{label} has no {key}; use null when the app has no test command"
+                            + (" or its test takes no filter" if key == "test_target" else ""))
         elif not text_or_null(app[key]):
             problems.append(f"{label} has a {key} that is neither text nor null")
     if "test_full" not in app:
@@ -408,8 +553,9 @@ def test_command_problems(label: str, app: dict) -> list[str]:
     if problems:
         return problems
     if app["test"] is not None:
-        if app["test_target"] is None:
-            problems.append(f"{label} has a test command but does not say how to target a test")
+        count = placeholder_count(app["test_target"] or "")
+        if count > 1:
+            problems.append(too_many_placeholders(f"the test_target of {label}", app["test_target"], count))
         return problems
     return [f"{label} has a {key} but no test command; {NO_TESTS}"
             for key in ("test_target", "test_full") if app[key] is not None]
@@ -473,6 +619,8 @@ def problems_in(settings: dict) -> list[str]:
         problems += rule_conflicts_problems(settings[RULE_CONFLICTS])
     if LIZARD_LIMITS in settings:
         problems += lizard_limits_problems(settings[LIZARD_LIMITS])
+    if COMMIT_ATTRIBUTION in settings and not isinstance(settings[COMMIT_ATTRIBUTION], bool):
+        problems.append(f"{COMMIT_ATTRIBUTION} must be true or false")
     return problems
 
 

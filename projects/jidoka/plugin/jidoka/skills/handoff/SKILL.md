@@ -38,6 +38,12 @@ The skill folder is the directory that holds this SKILL.md. Pass
    what it holds. A spec whose Out of Scope section is
    missing or empty fails the check like any other form problem; the human
    writes it, and handoff runs again.
+   The check prints `unrun_notes` too: each sentence of the epic's or an open
+   task's description that asks to run a command after a task or the epic
+   lands. The factory runs no command outside its stages, so it will not run
+   any of them. Show the human each one with its `source` and `what_happens`,
+   and ask whether they run the command themselves or take the note out. A
+   note never stops the handoff.
 3. **Settle the gaps.** For each task whose `missing` is not empty,
    propose the missing `## Demo` line, what a person can do or see once the
    task is done, and the missing `## Seams` line, the one seam where its
@@ -67,22 +73,30 @@ The skill folder is the directory that holds this SKILL.md. Pass
    improves what exists, so offer it only for one. Show the ones that fit
    with their settings and guidance, and ask which one fits this epic, or
    none.
+   The `budget` the check printed is the most the epic may spend, at list
+   price: `proposed` dollars, `per_task` for each of `tasks` tasks. `basis`
+   says where `per_task` comes from, the repo's ledger or a fixed figure.
+   Show the budget with that basis, and ask the human to accept it or give
+   another amount. The accepted amount goes to `take` as `--budget`.
    The human may also change any rule afterwards with the rules script:
    `sh "<skill folder>/../../bin/jidoka-run" "<skill folder>/../../scripts/rules.py" set <epic-id> <name>=<value> ...`,
    or `guidance <epic-id>` with the guidance on stdin. A lap limit can only
    go lower than the repo's. The rules script is the only writer of factory
    rules; never write them with `bd update`.
 7. **Take.** Run `handoff take <epic-id> --area <task>=<area> ...
-   [--track <task>=<track> ...] [--preset <preset>] --jidoka-home ...`, one
+   [--track <task>=<track> ...] [--preset <preset>] [--budget <dollars>]
+   --jidoka-home ...`, one
    `--area` for each task, with the areas the human confirmed, a `--track`
-   for each row the human flipped, and the preset they chose. It makes the
+   for each row the human flipped, the preset they chose, and the budget
+   they agreed. It makes the
    same checks, refuses a task with no area, an area or a track for a bead
    that is not a task of the epic, and a track that is not `simple` or
-   `full`, and writes nothing when it refuses. Show the message and stop.
+   `full`, or a budget that is not a number of dollars above zero, and
+   writes nothing when it refuses. Show the message and stop.
    On a pass it records each task's track and area, cuts the epic branch from main,
    writes the handoff page (`page` in its output) with the table and the
    rules, posts the table on the epic with a link to the page, sets the
-   preset's rules with one comment for each, and adds the `factory` label
+   preset's rules and the budget with one comment for each, and adds the `factory` label
    last. Then it packs the repo's beads store, keeping every bead; `store`
    in its output holds `packed`, and `why` when the pack failed, which
    leaves the handoff done. Give the human the page's path, and when

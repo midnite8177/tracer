@@ -452,6 +452,18 @@ design finding against the protocol driver, or adds a sighting to the
 open one.
 _Avoid_: Spec timeout, spec budget
 
+**Suite time limit**:
+The seconds an app's settings allow for validation's run of the app's
+full-suite command, 1800 when the settings give none. Each full-suite
+command carries its limit, so every run of the suite ends a command that runs
+past it. Validation reports a timed-out command as a validation that is
+neither red nor green. It files no task, and parks the epic on the human with
+the setting to raise. The factory manager runs each call that can run
+validation in the background for the wait that the settings script prints:
+these limits and the apps' spec limits summed, and a margin, so that the
+host's command limit does not end the suite first.
+_Avoid_: Suite timeout, test budget
+
 **Spec task**:
 The task that builds what an epic's new acceptance specs need from the
 protocol driver, so that they run and fail. Its lap is the only one that
@@ -757,6 +769,10 @@ _Avoid_: Pool, quota group
 
 **Budget**:
 The most an epic may spend, in dollars at list price, before it parks.
+Handoff proposes one that grows with the epic's tasks: the ledger's spend
+per task in the repo, once the ledger holds five tasks, else 15 dollars per
+task, times the task count. The human accepts it or gives another, and it
+becomes the epic's `budget` rule.
 _Avoid_: Spend cap, limit, quota ("cap" counts tries)
 
 **Reserve**:

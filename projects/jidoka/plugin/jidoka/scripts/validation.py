@@ -31,6 +31,11 @@ Green ends the pass clean through pass_ledger.py and puts the epic at the accept
 gate_items.reach_the_gate, which writes the gate comment. Validation owns the hand-run groups line of that comment,
 each group with the command that runs it.
 
+A command that runs past the `suite_seconds_limit` of its app (settings_reader.py gives each app one) is ended and
+recorded as timed out, and the validation's result is `timed out`, which is neither pass nor fail. The epic is parked
+on the human with a comment that names the command and the setting to raise, and no task is filed, because the tests
+did not fail. A suite that times out runs no spec.
+
 A red result ends the pass through pass_ledger.py, so the next pass starts
 with a test cleanup and a tidy again. A red suite files one task in the epic, with the failing commands and the end of
 their output, the track simple and the area of the first failing command's
@@ -52,14 +57,16 @@ from pathlib import Path
 import full_suite
 import gate_items
 import pass_ledger
+import park
+import routes
 import spec_time_limit
 import validation_merge
 import validation_specs
-from commands import env_as_factory, run
+from commands import HUMAN_LABEL, env_as_factory, run
 from epic_branch import required_head
 from epic_task import NewTask, file_task
 from lap_record import SIMPLE_TRACK
-from pass_support import MAIN_BRANCH, PassError, move_epic_branch, worktree_at
+from pass_support import MAIN_BRANCH, PassError, move_epic_branch, park_epic, worktree_at
 from report_text import shortened_title, tail_of
 from worktrees import remove_worktree
 from full_suite import CommandRun
@@ -70,6 +77,7 @@ from validation_specs import NO_SPECS, SpecsRun, TimedSpecRun
 
 PASS = "pass"
 FAIL = "fail"
+TIMED_OUT = "timed out"
 
 
 class ValidationError(PassError):
@@ -80,7 +88,8 @@ class ValidationError(PassError):
 class Validated:
     """What a validation did: the commit it validated, each command's run, the run of the acceptance specs, the apps
     whose specs ran over their time limit, and the tasks it filed when red. Its result is the suite's and the specs'
-    own, pass or fail; a spec run over the limit does not fail it."""
+    own, pass or fail, or timed out when a command ran past its app's limit, which is no failure of the tests; a
+    spec run over the limit does not fail it."""
     head: str
     runs: list[CommandRun]
     specs: SpecsRun
@@ -92,11 +101,19 @@ class Validated:
         return all(each.passed for each in self.runs) and self.specs.passed
 
     @property
+    def timed_out(self) -> bool:
+        return any(each.timed_out for each in self.runs)
+
+    @property
     def result(self) -> str:
+        if self.timed_out:
+            return TIMED_OUT
         return PASS if self.green else FAIL
 
     @property
     def headline(self) -> str:
+        if self.timed_out:
+            return "Validation timed out."
         return "Validation passed." if self.green else "Validation failed."
 
     def recorded(self, result: str) -> RecordedValidation:
@@ -140,6 +157,17 @@ def reach_the_gate(epic: str, branch: str, recorded: RecordedValidation, hand_ru
     pass_ledger.end_clean_pass(epic, main_tree)
     gate_items.reach_the_gate(epic, branch, recorded.head, recorded.figures_lines(), hand_run_lines(hand_run),
                               main_tree)
+
+
+def timeout_comment(timed_out: list[CommandRun]) -> str:
+    """The comment that parks an epic whose full suite ran past its limit: it names each command and its app, and the
+    two ways on, a longer limit or a faster suite."""
+    commands = "; ".join(f"`{each.suite.command}` of the {each.suite.app} app, ended after {each.seconds:.0f} s"
+                         for each in timed_out)
+    apps = ", ".join(sorted({each.suite.app for each in timed_out}))
+    return (f"{park.PARKED_PREFIX}validation ran out of time, so the full suite is neither red nor green: {commands}. "
+            f"Raise `suite_seconds_limit` for {apps} in the repo settings with {routes.slash_command('onboard')}, or "
+            f"speed the suite up, then take the {HUMAN_LABEL} label off the epic to validate it again.")
 
 
 def failure_description(failed: list[CommandRun]) -> str:
@@ -217,6 +245,9 @@ def settle(epic: str, branch: str, suite: SuiteRun, main_tree: Path) -> Validate
     spec_time_limit.file_design_findings(epic, validated.slow, main_tree)
     if validated.green:
         reach_the_gate(epic, branch, recorded, suite.hand_run, main_tree)
+        return validated
+    if validated.timed_out:
+        park_epic(epic, timeout_comment([each for each in validated.runs if each.timed_out]), {}, main_tree)
         return validated
     failed_commands = [each for each in validated.runs if not each.passed]
     filed = [file_failure(epic, failed_commands, main_tree)] if failed_commands else []

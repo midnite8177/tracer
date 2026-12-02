@@ -91,9 +91,11 @@ def untested_settings() -> dict:
 
 
 def tracer_suite() -> tuple:
-    return (settings_reader.SuiteCommand("tracer-ui", "dotnet test projects/tracer-ui/TracerUi.slnx"),
-            settings_reader.SuiteCommand("site-builder", "python3 -m unittest discover -s projects/site-builder/tests"),
-            settings_reader.SuiteCommand("jidoka", "python3 -m unittest discover -s projects/jidoka/tests"))
+    limit = settings_reader.DEFAULT_SUITE_SECONDS_LIMIT
+    return (settings_reader.SuiteCommand("tracer-ui", "dotnet test projects/tracer-ui/TracerUi.slnx", limit),
+            settings_reader.SuiteCommand("site-builder", "python3 -m unittest discover -s projects/site-builder/tests",
+                                         limit),
+            settings_reader.SuiteCommand("jidoka", "python3 -m unittest discover -s projects/jidoka/tests", limit))
 
 
 DOC_COMMENT_CONFLICT = {"repo_rule": "Every public member has a /// doc comment.",
@@ -362,13 +364,22 @@ class SettingsRefusalTests(OnboardingFixture, unittest.TestCase):
         shown = json.loads(self.show(self.repo).stdout)
         self.assertEqual(editor_app(), shown["apps"][0])
 
+    def test_accepts_an_app_with_a_test_command_and_a_null_test_target_for_a_test_that_takes_no_filter(self):
+        settings = untested_settings()
+        settings["apps"][0].update({"test": "bash projects/editor/test.sh"})
+
+        done = self.write(self.repo, settings)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        shown = json.loads(self.show(self.repo).stdout)
+        self.assertEqual(("bash projects/editor/test.sh", None),
+                         (shown["apps"][0]["test"], shown["apps"][0]["test_target"]))
+
     def test_refuses_an_app_with_a_null_test_or_test_target_whose_other_test_settings_are_not_empty(self):
         cases = {
             "test_target": ({"test_target": "-k <name>"}, "'editor' has a test_target but no test command"),
             "test_full": ({"test_full": "--exclude windows"}, "'editor' has a test_full but no test command"),
             "hand_run": ({"hand_run": [dict(MODEM_SCRIPTS)]}, "'editor' has hand_run groups but no test command"),
-            "test": ({"test": "dotnet test Editor.Tests"},
-                     "'editor' has a test command but does not say how to target a test"),
         }
         for key, (change, problem) in cases.items():
             with self.subTest(key=key):
@@ -466,6 +477,65 @@ class SettingsRefusalTests(OnboardingFixture, unittest.TestCase):
                               "nor null", done.stderr)
                 self.assertEqual([], self.stored_files())
 
+    def test_stores_an_apps_full_suite_time_limit_and_takes_an_app_that_leaves_it_out_as_having_none(self):
+        settings = tracer_settings()
+        settings["apps"][0].update({"suite_seconds_limit": 3600})
+
+        done = self.write(self.repo, settings)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        apps = json.loads(self.show(self.repo).stdout)["apps"]
+        self.assertEqual([3600, None, None], [app.get("suite_seconds_limit") for app in apps])
+
+    def test_refuses_a_full_suite_time_limit_that_is_not_a_number_of_seconds_above_zero(self):
+        for limit in (0, -5, "long", True):
+            with self.subTest(limit=limit):
+                settings = tracer_settings()
+                settings["apps"][0].update({"suite_seconds_limit": limit})
+
+                done = self.write(self.repo, settings)
+
+                self.assertEqual(1, done.returncode)
+                self.assertIn("'tracer-ui' has a suite_seconds_limit that is neither a number of seconds above zero "
+                              "nor null", done.stderr)
+                self.assertEqual([], self.stored_files())
+
+    def test_validation_wait_prints_the_suite_limits_summed_plus_ten_minutes_in_milliseconds(self):
+        settings = tracer_settings()
+        settings["apps"][0].update({"suite_seconds_limit": 1000})
+        self.write(self.repo, settings)
+
+        done = self.settings_script(self.repo, ["validation-wait"], "")
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(str((1000 + 1800 + 1800 + 600) * 1000), done.stdout.strip())
+
+    def test_validation_wait_is_never_more_than_a_host_allows(self):
+        settings = tracer_settings()
+        settings["apps"][0].update({"suite_seconds_limit": 20000})
+        self.write(self.repo, settings)
+
+        done = self.settings_script(self.repo, ["validation-wait"], "")
+
+        self.assertEqual("7200000", done.stdout.strip())
+
+    def test_validation_wait_says_there_are_no_settings_and_fails_in_a_repo_never_onboarded(self):
+        done = self.settings_script(self.plain_repo, ["validation-wait"], "")
+
+        self.assertEqual(1, done.returncode)
+        self.assertIn("no settings for ", done.stderr)
+
+    def test_refuses_a_test_target_with_two_placeholders(self):
+        settings = tracer_settings()
+        settings["apps"][0].update({"test_target": "--filter <Class> <Method>"})
+
+        done = self.write(self.repo, settings)
+
+        self.assertEqual(1, done.returncode)
+        self.assertIn("the test_target of app 'tracer-ui' is '--filter <Class> <Method>', which needs at most one "
+                      "<...> placeholder for the filter and has 2", done.stderr)
+        self.assertEqual([], self.stored_files())
+
     def test_refuses_spec_settings_that_do_not_fit_together(self):
         folder = "projects/tracer-ui/acceptance"
         cases = {
@@ -531,7 +601,8 @@ class LinkedWorktreeAndMovedLineTests(OnboardingFixture, unittest.TestCase):
         self.assertEqual(5, shown["lap_limit"])
         self.assertEqual(["jidoka"], [app["name"] for app in shown["apps"]])
         self.assertEqual(["python3 projects/jidoka/release.py --bump patch"], [app["build"] for app in shown["apps"]])
-        self.assertEqual((settings_reader.SuiteCommand("jidoka", "python3 -m unittest discover -s projects/jidoka/tests"),),
+        self.assertEqual((settings_reader.SuiteCommand("jidoka", "python3 -m unittest discover -s projects/jidoka/tests",
+                                                       settings_reader.DEFAULT_SUITE_SECONDS_LIMIT),),
                          self.stored_settings().full_suite())
         self.assertEqual("targeted", shown["lap_test_scope"])
         self.assertEqual(["dotnet build", "dotnet test", "python3 -m unittest"], shown["worker_commands"])
@@ -962,6 +1033,37 @@ class RuleConflictTests(OnboardingFixture, unittest.TestCase):
         self.assertEqual(1, done.returncode)
         self.assertIn("rule_conflicts must be a list of conflicts", done.stderr)
         self.assertEqual([], self.stored_files())
+
+
+class CommitAttributionTests(OnboardingFixture, unittest.TestCase):
+    """Whether commits keep attribution trailers."""
+
+    def test_settings_say_commits_drop_attribution_trailers_when_none_are_given(self):
+        done = self.write(self.repo, tracer_settings())
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIs(False, json.loads(self.show(self.repo).stdout)["commit_attribution"])
+
+    def test_the_attribution_setting_is_recorded_and_kept_by_a_rerun_that_leaves_it_out(self):
+        self.write(self.repo, {**tracer_settings(), "commit_attribution": True})
+
+        kept = self.write(self.repo, {"lap_limit": 5})
+        kept_value = json.loads(self.show(self.repo).stdout)["commit_attribution"]
+        replaced = self.write(self.repo, {"commit_attribution": False})
+
+        for done in (kept, replaced):
+            self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIs(True, kept_value)
+        self.assertIs(False, json.loads(self.show(self.repo).stdout)["commit_attribution"])
+
+    def test_refuses_an_attribution_setting_that_is_not_true_or_false_and_writes_nothing(self):
+        for value in ("yes", 1, None, ["Co-Authored-By"]):
+            with self.subTest(value=value):
+                done = self.write(self.repo, {**tracer_settings(), "commit_attribution": value})
+
+                self.assertEqual(1, done.returncode)
+                self.assertIn("commit_attribution must be true or false", done.stderr)
+                self.assertEqual([], self.stored_files())
 
 
 class LizardAndOnboardLineTests(OnboardingFixture, unittest.TestCase):

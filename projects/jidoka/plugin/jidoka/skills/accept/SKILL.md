@@ -13,6 +13,7 @@ The scripts, run from inside the repo:
 
 - gate: `sh "<skill folder>/../../bin/jidoka-run" "<skill folder>/../../scripts/gate.py"`
 - gate page: `sh "<skill folder>/../../bin/jidoka-run" "<skill folder>/../../scripts/gate_page.py"`
+- repo settings: `sh "<skill folder>/../../bin/jidoka-run" "<skill folder>/../../scripts/repo_settings.py"`
 
 The skill folder is the directory that holds this SKILL.md. Write the
 paths as absolute paths with the `../..` resolved. Run the script as a
@@ -127,7 +128,10 @@ the worker.
    any edit from it. When it prints nothing, read the style of the repo's
    log with `git log -15 --format=%B` on main, and write one commit
    message in that style, about what the epic changes, with the
-   `jidoka:unslop` skill applied. It names no bead and carries no bead id. After each proposal,
+   `jidoka:unslop` skill applied. It names no bead and carries no bead id.
+   It has a `Co-Authored-By` line, as the host's attribution guidance words
+   it, only when `commit_attribution` in `repo settings show` is `true`;
+   otherwise `gate merge` drops one it finds. After each proposal,
    and after each edit the human asks for, save it with `gate message
    <epic-id> --message "<message>" --jidoka-home ...`, then run
    `gate_page` again with the same `--guide` path, so the page's Commit

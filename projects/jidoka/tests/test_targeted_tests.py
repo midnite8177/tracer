@@ -126,6 +126,9 @@ class TargetedTestsCase(unittest.TestCase):
                 {"name": "dotnet-shop", "kind": "program", "way_in": "its web pages", "build": "true",
                  "run": None, "test": cls.test_command, "test_full": None,
                  "test_target": "--filter FullyQualifiedName~<name>", "hand_run": []},
+                {"name": "script", "kind": "program", "way_in": "its command line", "build": "true",
+                 "run": None, "test": cls.test_command, "test_full": None, "test_target": None,
+                 "hand_run": []},
                 {"name": "bare", "kind": "library", "way_in": "its public API", "build": None,
                  "run": None, "test": cls.test_command, "test_full": None, "test_target": "<name>",
                  "hand_run": []},
@@ -435,10 +438,34 @@ class RefusedRunTests(TargetedTestsCase):
         self.assertEqual(1, done.returncode, done.stderr)
         self.assertIn("then run /jidoka-onboard to record its command.", done.stderr)
 
-    def test_a_test_target_without_a_placeholder_is_refused_and_nothing_runs(self):
+    def test_an_app_with_no_test_target_runs_its_whole_test_command_whatever_the_filter(self):
+        bead = self.new_bead()
+
+        done = self.targeted_tests(bead, "script", "test_greeting", self.home)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual([""], self.runs_of(bead))
+        self.assertEqual("pass", self.metadata(bead)["tests.result"])
+        self.assertEqual(self.test_command, self.metadata(bead)["tests.command"])
+
+    def test_a_test_target_without_a_placeholder_runs_as_written_whatever_the_filter(self):
         bead = self.new_bead()
 
         done = self.targeted_tests(bead, "untargeted", "test_greeting", self.home)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(["--all"], self.runs_of(bead))
+
+    def test_a_stored_test_target_with_two_placeholders_is_refused_and_nothing_runs(self):
+        bead = self.new_bead()
+        stale_home = self.root / f"jidoka-home-with-two-placeholders-{self.count}"
+        shutil.copytree(self.home, stale_home)
+        [stored] = (stale_home / "repos").iterdir()
+        settings = json.loads(stored.read_text(encoding="utf-8"))
+        settings["apps"][0]["test_target"] = "<a> <b>"
+        stored.write_text(json.dumps(settings), encoding="utf-8")
+
+        done = self.targeted_tests(bead, "shop", "test_greeting", stale_home)
 
         self.assertEqual(1, done.returncode)
         self.assertIn("placeholder", done.stderr)

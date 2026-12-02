@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
@@ -149,6 +150,9 @@ class LandingCase(unittest.TestCase):
         fixture.write_repo_settings(cls.repo, cls.home, settings)
 
     def new_bead(self, tests_result: str | None) -> Bead:
+        return self.new_bead_described(tests_result, "")
+
+    def new_bead_described(self, tests_result: str | None, description: str) -> Bead:
         """A bead with a branch and a worktree that adds two files; tests_result None records no tests.
 
         The recorded command marks the bead's marker file each time it runs.
@@ -156,7 +160,7 @@ class LandingCase(unittest.TestCase):
         type(self).count += 1
         n = type(self).count
         created = json.loads(fixture.run([self.bd, "create", "--title", f"Greeting {n}", "--type=task",
-                                          "--json"], self.repo))
+                                          "--description", description, "--json"], self.repo))
         bead_id = created["id"]
         marker = self.root / f"marker-{n}"
         command = f'"{sys.executable}" "{self.runner}" "{marker}" 0'
@@ -292,6 +296,50 @@ class LandingTests(LandingCase):
         self.assertNotEqual(0, done.returncode)
         self.assertEqual(head, git(self.repo, "rev-parse", "main"))
         self.assertEqual("open", self.shown(bead.id)["status"])
+
+
+TRAILER = "Co-Authored-By: Claude <noreply@anthropic.com>"
+ATTRIBUTED = f"{MESSAGE}\n\n{TRAILER}"
+
+
+class AttributionTests(LandingCase):
+    def keep_attribution(self, kept: bool) -> None:
+        kept_home = self.root / f"jidoka-home-attribution-{self.count}"
+        shutil.copytree(self.home, kept_home)
+        [stored] = (kept_home / "repos").iterdir()
+        settings = json.loads(stored.read_text(encoding="utf-8"))
+        settings["commit_attribution"] = kept
+        stored.write_text(json.dumps(settings), encoding="utf-8")
+        self.jidoka_home = kept_home
+
+    def test_a_repo_with_no_attribution_setting_lands_the_message_without_its_attribution_trailer(self):
+        bead = self.new_bead("pass")
+
+        done = self.land(bead, ATTRIBUTED)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(MESSAGE, git(self.repo, "log", "-1", "--format=%B", "main"))
+
+    def test_a_repo_whose_settings_ask_for_attribution_lands_the_message_with_its_trailer(self):
+        bead = self.new_bead("pass")
+        self.keep_attribution(True)
+
+        done = self.land(bead, ATTRIBUTED)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(ATTRIBUTED, git(self.repo, "log", "-1", "--format=%B", "main"))
+
+    def test_a_repo_whose_settings_refuse_attribution_drops_every_trailer_and_keeps_the_rest_of_the_message(self):
+        bead = self.new_bead("pass")
+        self.keep_attribution(False)
+        message = (f"{MESSAGE}\n\nReviewed-by: Sam <sam@example.com>\n"
+                   f"co-authored-by: Ann <ann@example.com>\n{TRAILER}")
+
+        done = self.land(bead, message)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(f"{MESSAGE}\n\nReviewed-by: Sam <sam@example.com>",
+                         git(self.repo, "log", "-1", "--format=%B", "main"))
 
 
 class RefusedMessageTests(LandingCase):
@@ -468,8 +516,22 @@ class RecordedTestsAndSettingsTests(LandingCase):
         self.assertEqual(0, done.returncode, done.stderr)
         self.assertEqual(["shop-changed", "kiosk"], [run["suite"] for run in self.suite_runs_of(bead)])
 
-    def test_landing_names_an_app_whose_test_command_was_taken_out_of_the_settings_without_onboarding_again(self):
+    def test_a_full_suite_command_that_runs_past_its_apps_seconds_limit_is_ended_and_nothing_lands(self):
         bead = self.new_bead("pass")
+        head = git(self.repo, "rev-parse", "main")
+        slow = f'"{sys.executable}" -c "import time; time.sleep(60)"'
+        self.use_a_home_whose_apps_have({0: {"test": slow, "suite_seconds_limit": 1}})
+        started = time.monotonic()
+
+        done = self.land(bead, MESSAGE)
+
+        self.assertEqual(FULL_SUITE_FAILED_EXIT_CODE, done.returncode, done.stderr)
+        self.assertLess(time.monotonic() - started, LOCK_LINE_SECONDS)
+        self.assertIn(slow, done.stderr)
+        self.assert_nothing_landed(bead, head)
+
+    def test_landing_names_an_app_whose_test_command_was_taken_out_of_the_settings_without_onboarding_again(self):
+        bead = self.new_bead_described("pass", "The change is in the shop app.")
         self.use_a_home_whose_apps_have({0: self.NO_TESTS})
 
         done = self.land(bead, MESSAGE)
@@ -673,8 +735,8 @@ class UntestedAppTests(LandingCase):
                   "test": None, "test_full": None, "test_target": None, "hand_run": []}
         return [editor, shop, {**editor, "name": "help-pages", "kind": "library"}, kiosk]
 
-    def test_landing_names_each_app_with_no_test_command_before_the_full_suite_runs_the_other_apps(self):
-        bead = self.new_bead("pass")
+    def test_landing_names_each_untested_app_the_bead_names_before_the_full_suite_runs_the_other_apps(self):
+        bead = self.new_bead_described("pass", "The change reaches the editor and the help-pages apps.")
 
         done = self.land(bead, MESSAGE)
 
@@ -682,6 +744,30 @@ class UntestedAppTests(LandingCase):
         self.assertEqual(["shop", "kiosk"], [run["suite"] for run in self.suite_runs_of(bead)])
         self.assertEqual(["No tests for editor: it has no test command, so the full suite skips it.",
                           "No tests for help-pages: it has no test command, so the full suite skips it.",
+                          f"running: {self.suite_command('shop')}",
+                          f"running: {self.suite_command('kiosk')}",
+                          git(self.repo, "rev-parse", "main")], done.stdout.splitlines())
+
+    def test_landing_names_no_untested_app_that_the_bead_leaves_alone(self):
+        bead = self.new_bead_described("pass", "The change is in the editor app.")
+
+        done = self.land(bead, MESSAGE)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(["No tests for editor: it has no test command, so the full suite skips it.",
+                          f"running: {self.suite_command('shop')}",
+                          f"running: {self.suite_command('kiosk')}",
+                          git(self.repo, "rev-parse", "main")], done.stdout.splitlines())
+
+    def test_landing_names_an_untested_app_that_only_a_task_of_the_landed_epic_names(self):
+        bead = self.new_bead("pass")
+        fixture.run([self.bd, "create", "--title", "Edit the page", "--type=task", "--parent", bead.id,
+                     "--description", "The change is in the help-pages app.", "--json"], self.repo)
+
+        done = self.land(bead, MESSAGE)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(["No tests for help-pages: it has no test command, so the full suite skips it.",
                           f"running: {self.suite_command('shop')}",
                           f"running: {self.suite_command('kiosk')}",
                           git(self.repo, "rev-parse", "main")], done.stdout.splitlines())

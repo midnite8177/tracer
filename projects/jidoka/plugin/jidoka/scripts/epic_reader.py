@@ -202,9 +202,16 @@ def nested_epic_problems(epic: Epic) -> list[str]:
             "out of it, or make it a task" for child in epic.children if child.get("issue_type") == EPIC_TYPE]
 
 
-def settings_problems(settings: settings_reader.Settings) -> list[str]:
+def settings_problems(epic: Epic, settings: settings_reader.Settings,
+                      epic_holdouts: list[holdouts.Holdout]) -> list[str]:
+    """An app with no test command is a problem only for an epic that reaches it: a task names it in its title or
+    description, or a holdout is of it."""
+    named = {*settings.untested_apps_named_in(f"{task.title}\n{task.description}" for task in epic.tasks),
+             *(holdout.app for holdout in epic_holdouts)}
+    changed = [app for app in settings.untested_apps() if app in named]
     problems = [f"the app {app} has no test command, so the factory cannot test its work. Build a test project "
-                f"for it at the bench, then run {routes.slash_command('onboard')} to record its command" for app in settings.untested_apps()]
+                f"for it at the bench, then run {routes.slash_command('onboard')} to record its command"
+                for app in changed]
     try:
         settings.full_suite()
     except settings_reader.SettingsError as error:
@@ -240,5 +247,5 @@ def problems_while_held(epic: Epic, settings: settings_reader.Settings) -> list[
         unreadable = []
     except holdouts.HoldoutsError as error:
         epic_holdouts, unreadable = [], [f"{error}. Write the epic's holdouts again"]
-    return [*waiting_problems(epic), *nested_epic_problems(epic), *settings_problems(settings),
+    return [*waiting_problems(epic), *nested_epic_problems(epic), *settings_problems(epic, settings, epic_holdouts),
             *unreadable, *holdout_problems(epic, epic_holdouts), *way_in_problems(settings, epic_holdouts)]

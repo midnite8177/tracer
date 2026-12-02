@@ -15,7 +15,8 @@ before it writes anything. The build of the repo, the full suite, the hand-run
 groups and the apps with no test command are not stored; settings_reader.py
 works them out from the apps each time they are asked for. An app's full-suite command is its test, followed by its test_full
 when that is not null, and its targeted command is its test followed by its
-test_target. An app with no test command has null for test, test_target and
+test_target; an app whose test takes no filter has a null test_target, or one with no <...> placeholder, and its
+targeted command ignores the filter. An app with no test command has null for test, test_target and
 test_full, and [] for hand_run; the script refuses any other mix, and
 refuses settings in which no app has a test command or no app has a build.
 An app's "acceptance" is the folder of its acceptance specs, relative to the
@@ -28,6 +29,8 @@ acceptance folder and no spec_command; run_specs.py refuses to run its specs.
 An app's "spec_seconds_limit" is how many seconds a validation's run of its acceptance specs may take before acceptance
 shows the slowest specs and a design finding names the protocol driver. It is a number above zero or null, and a key
 left out is null.
+An app's "suite_seconds_limit" is how many seconds a validation lets the app's full-suite command run before it ends
+the command and reports it timed out. It is a number above zero or null, and null means 1800 seconds.
 The script appends nothing to a command, so the person onboarding writes
 each hand-run group's exclusion into both commands, and the script refuses
 a group whose exclusion either command lacks.
@@ -51,6 +54,9 @@ keeps every other byte of the file.
 complexity, "length" for the lines a function spans and "arguments" for its parameter count, each a whole number
 above zero. The object replaces the stored one whole. Left out, it keeps the stored limits, else 15, 80 and 6.
 
+"commit_attribution" is true when the commits that land keep their Co-Authored-By trailers, and false when landing
+drops them. Left out, it keeps the stored value, else false. It is true or false and nothing else.
+
 "rule_conflicts" lists the repo's rules that overrule jidoka's session rules.
 Each one quotes the repo's rule as "repo_rule", names the file that says it,
 relative to the repo root, as "written_in", and quotes the jidoka rule it
@@ -60,6 +66,11 @@ It refuses while git tracks the main worktree's .beads/, naming the
 beads_stealth.py command that switches the workspace to stealth mode.
 
 `show` prints the stored settings, or exits 1 when the repo has none.
+
+`validation-wait` prints the milliseconds a call that can run validation may take: the time limits of every app's
+full-suite command and of every app's acceptance specs, summed, plus ten minutes, and never more than 7200000, the
+most a host allows. The factory runs those calls in the background with that timeout, because a host ends a
+foreground call long before a suite's limit.
 
 The built-in list's additions are the commands a human chose to allow in every
 repo on this machine. They live in <jidoka-home>/built_in_commands.json, a JSON
@@ -80,8 +91,9 @@ from commands import CommandError
 from settings_reader import (BUILT_IN_COMMANDS_FILE, DEFAULTS, DOC_PATH_KEYS, DOCS_DEFAULTS,
                              GIT_TIMEOUT_SECONDS, GIVEN_KEYS, GLOSSARY_AND_ADRS, PRIVATE,
                              SettingsError, built_in_commands, is_text, jidoka_home, main_worktree,
-                             problems_in, read_stored, require_stored, settings_path)
+                             problems_in, read_settings, read_stored, require_stored, settings_path)
 
+MOST_A_HOST_ALLOWS_MILLISECONDS = 7_200_000
 LOCAL_RULES = "CLAUDE.local.md"
 MOVED_LINES = "moved_lines"
 BEADS_WORKSPACE = ".beads"
@@ -231,6 +243,13 @@ def show(home: Path, cwd: Path) -> str:
     return json.dumps(require_stored(home, main_tree), indent=2, ensure_ascii=False) + "\n"
 
 
+def validation_wait(home: Path, cwd: Path) -> str:
+    """The timeout in milliseconds for a call that can run validation, from the apps' time limits, and no more than
+    the most a host allows."""
+    settings = read_settings(home, main_worktree(cwd, GIT_TIMEOUT_SECONDS))
+    return f"{min(round(settings.validation_wait_seconds() * 1000), MOST_A_HOST_ALLOWS_MILLISECONDS)}\n"
+
+
 def add_built_in_command(home: Path, command: str) -> bool:
     """Adds the command to the built-in list's additions; False when it is already there."""
     held = built_in_commands(home)
@@ -261,6 +280,8 @@ def main(argv: list[str]) -> int:
     modes = parser.add_subparsers(dest="mode", required=True)
     modes.add_parser("write", parents=[shared], help="merge the JSON object on stdin into the settings")
     modes.add_parser("show", parents=[shared], help="print the settings")
+    modes.add_parser("validation-wait", parents=[shared],
+                     help="print the milliseconds a call that can run validation may take")
     modes.add_parser("home", parents=[shared], help="print jidoka's home")
     args = parser.parse_args(argv)
     home = jidoka_home(args.jidoka_home)
@@ -271,6 +292,8 @@ def main(argv: list[str]) -> int:
     try:
         if args.mode == "write":
             out = f"{write(home, cwd, sys.stdin.buffer.read().decode('utf-8'))}\n"
+        elif args.mode == "validation-wait":
+            out = validation_wait(home, cwd)
         else:
             out = show(home, cwd)
     except UnicodeDecodeError as error:

@@ -7,7 +7,8 @@ given. The full suite is every app's full-suite command in app order, worked
 out from the apps in the repo settings each time, and every command runs even
 after one fails. An app with no test command has no full-suite command, so
 before the full suite runs the script prints one line on stdout for each such
-app. The bead's recorded targeted tests must
+app that the title or description of the bead, or of a bead it holds, names.
+The bead's recorded targeted tests must
 have passed, but they do not run again, because the full suite holds them.
 A bead whose diff reaches no app instead records that no app's targeted
 tests apply, with its reason, and the full suite still runs.
@@ -48,7 +49,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -59,7 +60,7 @@ import settings_reader
 from commands import (COMMAND_TIMEOUT_SECONDS, CommandError, bd_list, capture, head_of, metadata_of, read_bead, run,
                       worktree_list)
 from full_suite import FullSuiteFailed, run_full_suite
-from settings_reader import SuiteCommand
+from settings_reader import Settings
 
 LOCK_POLL_SECONDS = 0.1
 LOCK_UNRECORDED_SECONDS = 60
@@ -76,13 +77,6 @@ class WaitingOnEdits(Exception):
     def __init__(self, files: list[str]) -> None:
         super().__init__("uncommitted edits in main's checkout touch files the bead changed")
         self.files = files
-
-
-@dataclass(frozen=True)
-class LandingSettings:
-    full_suite: list[SuiteCommand]
-    hand_run: list[settings_reader.HandRunGroup]
-    untested_apps: list[str]
 
 
 @dataclass(frozen=True)
@@ -187,16 +181,18 @@ def main_checkout(repo: Path) -> Path:
     raise LandingError("no checkout has main checked out")
 
 
-def landing_settings(checkout: Path, home: Path) -> LandingSettings:
+def landing_settings(checkout: Path, home: Path) -> Settings:
+    """The repo's settings, refused here, before any lock is taken, when no app has a test command."""
     try:
         main_tree = settings_reader.main_worktree(checkout, COMMAND_TIMEOUT_SECONDS)
         settings = settings_reader.read_settings(home, main_tree)
-        return LandingSettings(list(settings.full_suite()), list(settings.hand_run()), list(settings.untested_apps()))
+        settings.full_suite()
     except settings_reader.SettingsError as error:
         raise LandingError(str(error)) from error
+    return settings
 
 
-def print_hand_run(groups: list[settings_reader.HandRunGroup], stream: TextIO) -> None:
+def print_hand_run(groups: Sequence[settings_reader.HandRunGroup], stream: TextIO) -> None:
     if not groups:
         return
     print("Hand-run tests, which landing never runs. Run each one yourself:", file=stream)
@@ -303,17 +299,23 @@ def landed_commit(branch: str, message: str, checkout: Path) -> str | None:
     return tip if tip_subject == subject(message) else None
 
 
+def landed_work_texts(bead: str, checkout: Path) -> list[str]:
+    """The title and description of the bead and of every bead it holds; these name the apps the landing changes."""
+    beads = [read_bead(bead, checkout), *bd_list(["--parent", bead, "--all", "--limit", "0"], checkout)]
+    return [f"{each.get('title') or ''}\n{each.get('description') or ''}" for each in beads]
+
+
 def squash_onto_main(bead: str, branch: str, worktree: Path, message: str, checkout: Path,
-                     settings: LandingSettings) -> str:
+                     settings: Settings) -> str:
     """Rebuilds the branch as one commit on main's head and fast-forwards main to it; returns the new sha."""
     check_landing_record(recorded_tests(bead, checkout))
     refuse_overlapping_edits(branch, checkout)
     rebase_on_main(worktree)
-    for app in settings.untested_apps:
+    for app in settings.untested_apps_named_in(landed_work_texts(bead, checkout)):
         print(f"No tests for {app}: it has no test command, so the full suite skips it.", flush=True)
-    run_full_suite(settings.full_suite, worktree)
+    run_full_suite(settings.full_suite(), worktree)
     run(["git", "reset", "--soft", "main"], worktree, None)
-    run(["git", "commit", "-q", "-m", message], worktree, None)
+    run(["git", "commit", "-q", "-m", settings.commit_message(message)], worktree, None)
     run(["git", "merge", "--ff-only", branch], checkout, None)
     return run(["git", "rev-parse", "HEAD"], checkout, None).strip()
 
@@ -346,8 +348,7 @@ def close_out(bead: str, branch: str, worktree: Path, message: str, sha: str, ch
     return Landed(sha, failed)
 
 
-def land(bead: str, branch: str, worktree: Path, message: str, checkout: Path,
-         settings: LandingSettings) -> Landed:
+def land(bead: str, branch: str, worktree: Path, message: str, checkout: Path, settings: Settings) -> Landed:
     sha = landed_commit(branch, message, checkout)
     if sha is None:
         sha = squash_onto_main(bead, branch, worktree, message, checkout, settings)
@@ -394,7 +395,7 @@ def main() -> int:
         for failure in failed.failures:
             print(f"\n{failure.suite.command}\nexited {failure.exit_code}:\n{failure.output.rstrip()}",
                   file=sys.stderr)
-        print_hand_run(settings.hand_run, sys.stderr)
+        print_hand_run(settings.hand_run(), sys.stderr)
         return FULL_SUITE_FAILED_EXIT_CODE
     except (LandingError, CommandError) as error:
         print(f"land: {error}", file=sys.stderr)
@@ -407,9 +408,9 @@ def main() -> int:
               file=sys.stderr)
         for step in landed.failed_steps:
             print(f"  {step}", file=sys.stderr)
-        print_hand_run(settings.hand_run, sys.stderr)
+        print_hand_run(settings.hand_run(), sys.stderr)
         return PARTLY_LANDED_EXIT_CODE
-    print_hand_run(settings.hand_run, sys.stdout)
+    print_hand_run(settings.hand_run(), sys.stdout)
     return 0
 
 

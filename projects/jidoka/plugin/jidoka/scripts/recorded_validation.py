@@ -14,7 +14,7 @@ import spec_time_limit
 from commands import set_metadata, unset_metadata
 from full_suite import CommandRun
 from pass_support import PassError
-from settings_reader import SuiteCommand
+from settings_reader import DEFAULT_SUITE_SECONDS_LIMIT, SuiteCommand
 from spec_time_limit import OverTheLimit
 from validation_specs import SpecFigures
 
@@ -34,17 +34,20 @@ def runs_of(value: object) -> list[CommandRun]:
     """The runs a validation recorded on the epic, without their output."""
     try:
         listed = json.loads(value) if isinstance(value, str) else value
-        return [CommandRun(SuiteCommand(str(each["app"]), str(each["command"])), int(each["exit_code"]),
-                           float(each["seconds"]), None if each["tests"] is None else int(each["tests"]),
-                           int(each["skipped"]), "") for each in listed]
+        return [CommandRun(SuiteCommand(str(each["app"]), str(each["command"]),
+                                        float(each.get("seconds_limit", DEFAULT_SUITE_SECONDS_LIMIT))),
+                           int(each["exit_code"]), float(each["seconds"]),
+                           None if each["tests"] is None else int(each["tests"]), int(each["skipped"]), "",
+                           bool(each.get("timed_out"))) for each in listed]
     except (ValueError, KeyError, TypeError) as error:
         raise RecordError(f"the {RUNS_KEY} metadata of the epic cannot be read: {error!r}") from error
 
 
 def run_fields(run: CommandRun) -> dict:
     """The entry that the record keeps for a run; `runs_of` reads it back by the same keys."""
-    return {"app": run.suite.app, "command": run.suite.command, "exit_code": run.exit_code, "seconds": run.seconds,
-            "tests": run.tests, "skipped": run.skipped}
+    return {"app": run.suite.app, "command": run.suite.command, "seconds_limit": run.suite.seconds_limit,
+            "exit_code": run.exit_code, "seconds": run.seconds, "tests": run.tests, "skipped": run.skipped,
+            "timed_out": run.timed_out}
 
 
 def spec_figures_of(metadata: dict) -> SpecFigures:

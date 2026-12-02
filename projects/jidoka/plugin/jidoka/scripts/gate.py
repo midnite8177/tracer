@@ -130,11 +130,12 @@ from gate_items import assumption, numbered_assumptions, outside_of
 from holdouts import HOLDOUTS_KEY, HoldoutsError
 from full_suite import FullSuiteFailed, run_full_suite
 from land import (FULL_SUITE_FAILED_EXIT_CODE, PARTLY_LANDED_EXIT_CODE, WAITING_ON_EDITS_EXIT_CODE, LandingError,
-                  LandingSettings, WaitingOnEdits, acquire_lock, attempt, landing_settings, main_checkout, merge_lock,
+                  WaitingOnEdits, acquire_lock, attempt, landing_settings, main_checkout, merge_lock,
                   print_hand_run, refuse_bad_message, refuse_overlapping_edits, release_lock, subject)
 from open_tasks import move_open_tasks
 from pass_support import PassError
 from report_text import tail_of
+from settings_reader import Settings
 from task_commits import commit_per_task
 from worktrees import cut_detached, remove_worktree, stage_worktree, unmerged_files
 
@@ -263,9 +264,9 @@ def rebuild_on_main(epic: EpicAtTheGate, message: str, home: Path, main_tree: Pa
     return path, sha
 
 
-def validate_again(epic: EpicAtTheGate, worktree: Path, settings: LandingSettings) -> None:
+def validate_again(epic: EpicAtTheGate, worktree: Path, settings: Settings) -> None:
     try:
-        run_full_suite(settings.full_suite, worktree)
+        run_full_suite(settings.full_suite(), worktree)
     except FullSuiteFailed as failed:
         details: list[str] = []
         for failure in failed.failures:
@@ -282,13 +283,13 @@ def fast_forward_main(epic: EpicAtTheGate, sha: str, checkout: Path) -> None:
     run(["git", "merge", "--ff-only", sha], checkout, None)
 
 
-def land_on_main(epic: EpicAtTheGate, message: str, settings: LandingSettings, home: Path, checkout: Path,
+def land_on_main(epic: EpicAtTheGate, message: str, settings: Settings, home: Path, checkout: Path,
                  main_tree: Path) -> str:
     """Rebuilds the epic as one commit on main's head, reruns the suite if main or the epic branch moved since
     validation, and fast-forwards main."""
     refuse_overlapping_edits(epic.branch, checkout)
     moved = moved_since_validation(epic.metadata, epic.branch, main_tree)
-    worktree, sha = rebuild_on_main(epic, message, home, main_tree)
+    worktree, sha = rebuild_on_main(epic, settings.commit_message(message), home, main_tree)
     try:
         if moved:
             validate_again(epic, worktree, settings)
@@ -375,7 +376,7 @@ def close_out(epic: EpicAtTheGate, message: str, sha: str, home: Path, main_tree
     return Landed(sha, failed)
 
 
-def merge(epic_id: str, message: str, home: Path, main_tree: Path) -> tuple[Landed, LandingSettings]:
+def merge(epic_id: str, message: str, home: Path, main_tree: Path) -> tuple[Landed, Settings]:
     checkout = main_checkout(main_tree)
     epic = epic_at_the_gate(epic_id, main_tree)
     refuse_bad_message(message, epic.id, checkout)
@@ -628,9 +629,9 @@ def main(argv: list[str]) -> int:
               file=sys.stderr)
         for step in landed.failed_steps:
             print(f"  {step}", file=sys.stderr)
-        print_hand_run(settings.hand_run, sys.stderr)
+        print_hand_run(settings.hand_run(), sys.stderr)
         return PARTLY_LANDED_EXIT_CODE
-    print_hand_run(settings.hand_run, sys.stdout)
+    print_hand_run(settings.hand_run(), sys.stdout)
     return 0
 
 

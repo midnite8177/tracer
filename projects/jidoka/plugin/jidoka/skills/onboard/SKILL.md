@@ -125,7 +125,9 @@ The settings:
   `"library"`), `way_in` (how a person or a program reaches it, or `null`),
   `build`, `run` (commands, or `null`), `test` (the app's own test command),
   `test_full` (the arguments the full suite adds to `test`, or `null`),
-  `test_target` (how to run one test), `hand_run` (the app's hand-run
+  `test_target` (how to run one test, with one `<...>` placeholder for the
+  filter; `null` when the test is a script that takes no filter, and then
+  targeted tests run `test` whole), `hand_run` (the app's hand-run
   tests, a list that is empty when it has none) and `acceptance` (the
   folder of its acceptance specs, relative to the repo root, or `null`; an
   app that leaves it out has none). An app with an acceptance folder also
@@ -138,6 +140,11 @@ The settings:
   acceptance folder or without a `spec_target`. `spec_seconds_limit` is how
   many seconds a validation's run of the app's specs may take, a number above
   zero, or `null` for no limit; a repo does not hold it, so ask the user.
+  `suite_seconds_limit` is how many seconds validation lets the app's
+  full-suite command run before it ends it and reports it timed out, a
+  number above zero, or `null` for the default of 1800 (30 minutes). A repo
+  does not hold it, so ask the user how long the slowest full suite takes
+  and record a limit above that.
 - An app with no tests, such as an editor with no test project, has `null`
   for `test`, `test_target` and `test_full`, and `[]` for `hand_run`.
   Landing says it has no tests and runs the other apps' full suites.
@@ -173,6 +180,11 @@ The settings:
   user to confirm or change them. Passing the key replaces all three limits.
   Left out, it keeps its stored value, else 15, 80 and 6. A hint is only a
   lead for the review; no limit stops a pass.
+- `commit_attribution`: `true` when the repo's commits keep their
+  `Co-Authored-By` trailers, `false` when they do not. Propose `false`,
+  or `true` when the repo's rules or its log ask for attribution lines, and
+  ask the user to confirm. Left out, it keeps its stored value, else
+  `false`. Landing a bead or an epic drops the trailers when it is `false`.
 - `moved_lines`: the exact lines to take out of `CLAUDE.local.md`.
 
 A person never reads `null`. When you offer a null value as a choice or show
@@ -187,8 +199,8 @@ own. The word `null` appears only in the JSON you pass to `write`.
 The script stores no repo-wide build or full suite: the full suite is every
 app's `test` followed by its `test_full`, leaving out the apps with no test
 command, worked out each time it is asked for. It refuses settings in which no app has a build
-or no app has a test command, and an app whose `test` or `test_target` is
-`null` while its other test settings are not empty. It also refuses
+or no app has a test command, and an app whose `test` is `null` while its
+other test settings are not empty. It also refuses
 a `hand_run` group without a name, exclusion, command or reason, or whose
 exclusion is missing from the full-suite command or the targeted command.
 The script appends nothing to a command, so write each group's exclusion

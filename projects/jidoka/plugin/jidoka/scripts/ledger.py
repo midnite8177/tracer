@@ -246,6 +246,28 @@ def rows_of(home: Path, repo: str, epic: str) -> list[dict]:
             for row in found]
 
 
+@dataclass(frozen=True)
+class History:
+    """What a repo's epics spent, at list price, and how many tasks ran for it. An epic with no task row adds
+    nothing, because its spend has no task to divide by."""
+    dollars: float
+    tasks: int
+
+
+def history_of(home: Path, main_tree: Path) -> History:
+    """The spend of the repo's epics that have task rows, and the tasks they ran. A home with no ledger has none."""
+    if not ledger_path(home).exists():
+        return History(0.0, 0)
+    connection = connect(home)
+    try:
+        found = connection.execute("SELECT COALESCE(SUM(dollars), 0.0), COUNT(DISTINCT task) FROM runs "
+                                   "WHERE repo = ? GROUP BY epic HAVING COUNT(DISTINCT task) > 0",
+                                   (str(main_tree),)).fetchall()
+    finally:
+        connection.close()
+    return History(round(sum(float(dollars) for dollars, _ in found), 6), sum(int(tasks) for _, tasks in found))
+
+
 def keep_total(home: Path, repo: str, epic: str, main_tree: Path) -> float:
     """Puts the epic's running total into its metadata and returns it."""
     total = total_of(home, repo, epic)

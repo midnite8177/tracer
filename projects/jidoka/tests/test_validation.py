@@ -25,7 +25,7 @@ import settings_reader  # noqa: E402
 import spec_time_limit  # noqa: E402
 from full_suite import CommandRun  # noqa: E402
 from recorded_validation import RecordedValidation  # noqa: E402
-from settings_reader import SuiteCommand  # noqa: E402
+from settings_reader import DEFAULT_SUITE_SECONDS_LIMIT, SuiteCommand  # noqa: E402
 from validation_specs import SpecFigures, SpecsRun, TimedSpecRun  # noqa: E402
 
 HOLDOUTS = test_scheduler.PLUGIN / "scripts" / "holdouts.py"
@@ -39,13 +39,17 @@ HAND_RUN_REASON = "they take keyboard focus"
 SUITE_THAT_PRINTS_UNITTEST_FIGURES_AND_EXITS_WITH_THE_QUEUED_CODE = """\
 import subprocess
 import sys
+import time
 from pathlib import Path
 folder = Path(sys.argv[1])
 name = Path.cwd().name
 head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 with open(folder / f"{name}.log", "a", encoding="utf-8") as log:
     log.write(" ".join(sys.argv[2:]) + f" {head}\\n")
-codes = folder / f"exit-codes-{name}"
+delay = folder / f"delay-{name}"
+if delay.exists():
+    time.sleep(float(delay.read_text(encoding="utf-8")))
+codes = folder /f"exit-codes-{name}"
 code = 0
 if codes.exists():
     lines = codes.read_text(encoding="utf-8").split()
@@ -67,13 +71,21 @@ class ValidationCase(test_scheduler.SchedulerCase):
         super().setUpClass()
         suite = cls.root / "suite.py"
         suite.write_text(SUITE_THAT_PRINTS_UNITTEST_FIGURES_AND_EXITS_WITH_THE_QUEUED_CODE, encoding="utf-8")
-        cls.write_settings({"apps": [{
+        cls.suite_app = {
             "name": "shop", "kind": "program", "way_in": "its command line", "build": "make", "run": None,
             "test": f'"{sys.executable}" "{suite}" "{cls.runs}"', "test_target": f"{SKIP_HAND_RUN} -k <name>",
             "test_full": SKIP_HAND_RUN,
             "hand_run": [{"name": "window tests", "exclusion": SKIP_HAND_RUN, "command": HAND_RUN_COMMAND,
                           "reason": HAND_RUN_REASON}],
-            "acceptance": test_scheduler.ACCEPTANCE}]})
+            "acceptance": test_scheduler.ACCEPTANCE}
+        cls.write_settings({"apps": [cls.suite_app]})
+
+    def limit_the_suite_to(self, seconds: float) -> None:
+        self.write_settings({"apps": [{**self.suite_app, "suite_seconds_limit": seconds}]})
+        self.addCleanup(self.write_settings, {"apps": [self.suite_app]})
+
+    def delay_the_suite(self, epic: str, seconds: float) -> None:
+        (self.runs / f"delay-validation-{epic}").write_text(str(seconds), encoding="utf-8")
 
     def epic_building_in_its_lap(self) -> tuple[str, str, str, Path]:
         """An epic with one task whose lap is open; returns the epic, task, branch and the lap's worktree."""
@@ -218,6 +230,49 @@ class ValidationReachesTheGateTests(ValidationCase):
         self.assertEqual((None, []), (printed["validation"], printed["actions"]))
         self.assertEqual(1, len(self.validation_runs_of(epic)))
         self.assertEqual(1, len(self.gate_comments(epic)))
+
+
+class ValidationTimeLimitTests(ValidationCase):
+    def timed_out_epic(self) -> tuple[str, dict]:
+        """An epic whose suite sleeps far past a one second limit; returns the epic and what the last report printed."""
+        epic, task, _ = self.finish_epic_but_for_the_last_report()
+        self.limit_the_suite_to(1)
+        self.delay_the_suite(epic, 60)
+        return epic, self.build_done(epic, task)
+
+    def test_a_suite_that_runs_past_the_limit_is_ended_and_reported_as_timed_out_and_not_red(self):
+        started = time.monotonic()
+
+        epic, printed = self.timed_out_epic()
+
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual(("timed out", None, []), (printed["validation"]["result"], printed["validation"]["filed"],
+                                                    printed["actions"]))
+        recorded = recorded_validation.read(self.metadata(epic))
+        self.assertEqual(("timed out", [True]), (recorded.result, [each.timed_out for each in recorded.runs]))
+        self.assertTrue(any(text.startswith("Validation timed out.") and "timed out after" in text
+                            for text in self.texts(epic)))
+
+    def test_a_suite_that_timed_out_leaves_the_epic_off_the_gate_and_parked_on_the_human_with_the_setting_to_raise(self):
+        epic, _ = self.timed_out_epic()
+
+        shown = self.shown(epic)
+        self.assertIn("human", shown["labels"])
+        self.assertNotIn("gate.state", shown.get("metadata") or {})
+        [parked] = [text for text in self.texts(epic) if text.startswith("Parked: ")]
+        self.assertIn("suite_seconds_limit", parked)
+        self.assertIn("shop", parked)
+        self.assertEqual([], self.gate_comments(epic))
+
+    def test_a_suite_that_takes_longer_than_a_second_but_less_than_its_limit_is_waited_for_and_passes(self):
+        epic, task, _ = self.finish_epic_but_for_the_last_report()
+        self.limit_the_suite_to(30)
+        self.delay_the_suite(epic, 1.5)
+
+        printed = self.build_done(epic, task)
+
+        self.assertEqual("pass", printed["validation"]["result"])
+        self.assertEqual("waiting", self.metadata(epic).get("gate.state"))
 
 
 class ValidationFailsTests(ValidationCase):
@@ -1102,8 +1157,8 @@ class SpecTimeLimitTests(unittest.TestCase):
 
 class RecordedValidationTests(unittest.TestCase):
     def recorded(self) -> RecordedValidation:
-        runs = [CommandRun(SuiteCommand("shop", "dotnet test"), 0, 1.25, 7, 2, "out"),
-                CommandRun(SuiteCommand("kiosk", "make test"), 1, 0.5, None, 0, "")]
+        runs = [CommandRun(SuiteCommand("shop", "dotnet test", 1800.0), 0, 1.25, 7, 2, "out", False),
+                CommandRun(SuiteCommand("kiosk", "make test", 60.0), 1, 0.5, None, 0, "", False)]
         slow = [spec_time_limit.OverTheLimit("shop", "shop/specs", 5.0, 9.5, 3,
                                              (spec_time_limit.SlowSpec("A till total", 4.0),))]
         return RecordedValidation("fail", "abc123", runs, SpecFigures(3, 9.5), slow)
@@ -1120,6 +1175,29 @@ class RecordedValidationTests(unittest.TestCase):
 
         without_output = [replace(each, output="") for each in recorded.runs]
         self.assertEqual(replace(recorded, runs=without_output), read)
+
+    def test_a_run_that_timed_out_is_read_back_as_timed_out_and_not_passed(self):
+        timed_out = CommandRun(SuiteCommand("mill", "make mill", 30.0), -9, 30.0, None, 0, "", True)
+        recorded = replace(self.recorded(), runs=[timed_out])
+
+        [read] = self.written_then_read(recorded).runs
+
+        self.assertEqual((True, False), (read.timed_out, read.passed))
+        self.assertEqual("timed out after 30.0 s", read.figures())
+
+    def test_a_run_recorded_before_runs_could_time_out_is_read_back_as_not_timed_out(self):
+        old = {"app": "shop", "command": "make", "exit_code": 0, "seconds": 1.0, "tests": 3, "skipped": 0}
+
+        [read] = recorded_validation.runs_of([old])
+
+        self.assertEqual((False, True), (read.timed_out, read.passed))
+
+    def test_a_run_recorded_with_no_seconds_limit_is_read_back_with_the_default_limit(self):
+        old = {"app": "shop", "command": "make", "exit_code": 0, "seconds": 1.0, "tests": 3, "skipped": 0}
+
+        [read] = recorded_validation.runs_of([old])
+
+        self.assertEqual(DEFAULT_SUITE_SECONDS_LIMIT, read.suite.seconds_limit)
 
     def test_the_validated_head_is_the_one_the_record_wrote_and_empty_when_none_is_recorded(self):
         recorded = self.recorded()
