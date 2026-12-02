@@ -7,6 +7,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import test_beater  # noqa: E402
 import test_gate  # noqa: E402
 import test_gate_page  # noqa: E402
 import test_ledger  # noqa: E402
@@ -313,13 +314,15 @@ class TheGateShowsBothTidiesTests(LocalRouteOnOpenCode, TheTrialRuns, test_gate_
 
 class TheNativeTidyOnAntigravityTests(LocalRouteOnOpenCode, TheTrialRuns, test_tidy.TidyCase):
     """A home whose Antigravity table routes the local tier to t3 OpenCode and the light tier to a T3 Antigravity
-    thread, under a caller that is a T3 thread."""
+    thread, under a caller that is a T3 thread. A scheduler call from that thread starts a detached beater that keeps
+    writing into the class's home, so each test ends the beaters it started."""
 
     HYDROGEN = {"harness": "t3", "model": "gemini-4-hydrogen", "version": None, "effort": "medium",
                 "provider": "antigravity-main", "driver": "antigravity"}
 
     def setUp(self):
         super().setUp()
+        self.addCleanup(test_beater.BeaterCase.end_beaters, self)
         original = (self.home / "settings.json").read_text(encoding="utf-8")
         (self.home / "settings.json").write_text(
             json.dumps({"antigravity_routes": {"light": self.HYDROGEN, "local": test_t3_tidy.T3_OPENCODE}}),
