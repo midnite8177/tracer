@@ -37,9 +37,10 @@ class GateCase(test_validation.ValidationCase):
         self.build_done(epic, task)
         return epic, task, branch
 
-    def bug_epic_at_the_gate(self, task_count: int) -> tuple[str, list[str], str]:
+    def bug_epic_at_the_gate(self, task_count: int, trailer: str | None) -> tuple[str, list[str], str]:
         """A bug epic whose tasks each leave a file of their own and merge one after the other, brought to the gate;
-        returns the epic, its tasks in merge order and its epic branch."""
+        returns the epic, its tasks in merge order and its epic branch. A worker commits its task under the task's
+        title and the trailer when one is given, and leaves its work uncommitted when it is None."""
         epic = self.new_epic()
         tasks = [self.new_task_under(epic) for _ in range(task_count)]
         branch = self.hand_off(epic, {task: f"area-{index}" for index, task in enumerate(tasks)})
@@ -50,6 +51,9 @@ class GateCase(test_validation.ValidationCase):
         while pending:
             action = pending.pop(0)
             self.leave_in(Path(action["worktree"]), self.work_file(action["task"]), "built\n")
+            if trailer is not None:
+                title = self.shown(action["task"])["title"]
+                fixture.git_commit_all(Path(action["worktree"]), f"{title}\n\n{trailer}")
             printed = self.build_done(epic, action["task"])
             merged.append(action["task"])
             queued = {each["task"] for each in pending}
@@ -208,6 +212,30 @@ class MergeAttributionTests(GateCase):
         self.assertEqual(0, done.returncode, done.stderr)
         self.assertEqual(f"{MESSAGE}\n\n{self.TRAILER}", self.landed_message())
 
+    def landed_messages(self, since: str) -> list[str]:
+        return [git(self.repo, "log", "-1", "--format=%B", commit)
+                for commit in reversed(self.commits_on_main_since(since))]
+
+    def test_a_bug_epic_lands_no_commit_with_the_attribution_trailer_when_the_repo_settings_say_nothing_of_it(self):
+        epic, tasks, _ = self.bug_epic_at_the_gate(2, self.TRAILER)
+        main_before = git(self.repo, "rev-parse", "main")
+
+        done = self.merge(epic)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual([self.shown(task)["title"] for task in tasks], self.landed_messages(main_before))
+
+    def test_a_bug_epic_lands_each_commit_with_the_attribution_trailer_when_the_repo_settings_ask_for_it(self):
+        epic, tasks, _ = self.bug_epic_at_the_gate(2, self.TRAILER)
+        self.ask_for_attribution()
+        main_before = git(self.repo, "rev-parse", "main")
+
+        done = self.merge(epic)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual([f"{self.shown(task)['title']}\n\n{self.TRAILER}" for task in tasks],
+                         self.landed_messages(main_before))
+
 
 class MergeValidationTests(GateCase):
     def test_merge_runs_no_tests_when_main_has_not_moved_since_validation(self):
@@ -330,7 +358,7 @@ class MergeClosesTheEpicTests(GateCase):
 
 class MergeOfABugEpicTests(GateCase):
     def test_a_bug_epic_of_three_tasks_lands_three_commits_each_with_its_task_s_title_and_file(self):
-        epic, tasks, branch = self.bug_epic_at_the_gate(3)
+        epic, tasks, branch = self.bug_epic_at_the_gate(3, None)
         titles = [self.shown(task)["title"] for task in tasks]
         main_before = git(self.repo, "rev-parse", "main")
         work = git(self.repo, "rev-parse", f"{branch}^{{tree}}")
@@ -349,7 +377,7 @@ class MergeOfABugEpicTests(GateCase):
         self.assertEqual(("closed", landed), (self.shown(epic)["status"], self.metadata(epic)["gate.landed"]))
 
     def test_what_a_pass_changed_is_folded_into_the_commit_of_the_task_that_owns_the_file(self):
-        epic, tasks, branch = self.bug_epic_at_the_gate(3)
+        epic, tasks, branch = self.bug_epic_at_the_gate(3, None)
         self.commit_on_epic_branch(branch, self.work_file(tasks[0]), "tidied\n")
         self.commit_on_epic_branch(branch, "tidy-notes.txt", "kept\n")
         main_before = git(self.repo, "rev-parse", "main")
@@ -368,7 +396,7 @@ class MergeOfABugEpicTests(GateCase):
                          [self.shown(task)["title"] for task in tasks])
 
     def test_a_bug_epic_that_main_moved_under_runs_the_full_suite_once_on_its_last_commit(self):
-        epic, tasks, _ = self.bug_epic_at_the_gate(2)
+        epic, tasks, _ = self.bug_epic_at_the_gate(2, None)
         main_before = self.commit_in(self.repo, f"moved-{tasks[0]}.txt", "main moved\n")
 
         done = self.merge(epic)

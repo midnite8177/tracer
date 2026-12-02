@@ -136,7 +136,7 @@ from open_tasks import move_open_tasks
 from pass_support import PassError
 from report_text import tail_of
 from settings_reader import Settings
-from task_commits import commit_per_task
+from task_commits import commit_landing, commit_per_task
 from worktrees import cut_detached, remove_worktree, stage_worktree, unmerged_files
 
 DECISION_KEY = "gate.decision"
@@ -236,7 +236,8 @@ def epic_at_the_gate(epic: str, main_tree: Path) -> EpicAtTheGate:
     return found
 
 
-def rebuild_on_main(epic: EpicAtTheGate, message: str, home: Path, main_tree: Path) -> tuple[Path, str]:
+def rebuild_on_main(epic: EpicAtTheGate, message: str, settings: Settings, home: Path,
+                    main_tree: Path) -> tuple[Path, str]:
     """Cuts a worktree at main's head, squashes the epic branch into one commit there, or into a commit of each task
     under the per_task rule; returns the worktree and the last commit."""
     path = stage_worktree(WORKTREE_PREFIX, epic.id, main_tree)
@@ -254,9 +255,9 @@ def rebuild_on_main(epic: EpicAtTheGate, message: str, home: Path, main_tree: Pa
         if capture(["git", "diff", "--cached", "--quiet"], path, None).returncode == 0:
             raise GateError(f"{epic.branch} holds nothing that main lacks, so there is nothing to land")
         if epic.commits_on_main == rules.PER_TASK:
-            sha = commit_per_task(epic.id, epic.branch, path, main_tree, GateError)
+            sha = commit_per_task(epic.id, epic.branch, path, main_tree, settings, GateError)
         else:
-            run(["git", "commit", "-q", "-m", message], path, None)
+            commit_landing(path, message, settings)
             sha = run(["git", "rev-parse", "HEAD"], path, None).strip()
     except (RebuildRefused, GateError, CommandError):
         remove_worktree(path, main_tree)
@@ -289,7 +290,7 @@ def land_on_main(epic: EpicAtTheGate, message: str, settings: Settings, home: Pa
     validation, and fast-forwards main."""
     refuse_overlapping_edits(epic.branch, checkout)
     moved = moved_since_validation(epic.metadata, epic.branch, main_tree)
-    worktree, sha = rebuild_on_main(epic, settings.commit_message(message), home, main_tree)
+    worktree, sha = rebuild_on_main(epic, message, settings, home, main_tree)
     try:
         if moved:
             validate_again(epic, worktree, settings)

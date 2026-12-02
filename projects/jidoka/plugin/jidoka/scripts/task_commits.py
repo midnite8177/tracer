@@ -13,6 +13,7 @@ from pathlib import Path
 
 from commands import MAIN_REF, capture, run
 from epic_reader import child_ids, shown_beads
+from settings_reader import Settings
 
 
 def merged_task_commits(epic: str, branch: str, main_tree: Path) -> list[str]:
@@ -55,9 +56,17 @@ def owners_of(touched: list[list[str]], final_paths: list[str]) -> dict[str, int
     return owners
 
 
-def commit_per_task(epic: str, branch: str, worktree: Path, main_tree: Path, error: type[Exception]) -> str:
+def commit_landing(worktree: Path, message: str, settings: Settings) -> None:
+    """Commits what is staged in the worktree as a commit that lands on main, with the message keeping its attribution
+    trailers only when the settings say so. Every commit that lands goes through here."""
+    run(["git", "commit", "-q", "-m", settings.commit_message(message)], worktree, None)
+
+
+def commit_per_task(epic: str, branch: str, worktree: Path, main_tree: Path, settings: Settings,
+                    error: type[Exception]) -> str:
     """Commits the epic once for each task in the worktree, which is at main's head with the epic branch squashed into
-    its index; returns the last commit, whose tree is the squashed tree."""
+    its index; returns the last commit, whose tree is the squashed tree. Each message keeps its attribution trailers
+    only when the settings say so."""
     commits = merged_task_commits(epic, branch, main_tree)
     if not commits:
         raise error(f"{branch} holds no commit of a task that main lacks, so there is no commit to land for a task")
@@ -76,7 +85,7 @@ def commit_per_task(epic: str, branch: str, worktree: Path, main_tree: Path, err
         if capture(["git", "diff", "--cached", "--quiet"], worktree, None).returncode == 0:
             continue
         message = run(["git", "log", "-1", "--format=%B", commit], worktree, None)
-        run(["git", "commit", "-q", "-m", message.rstrip()], worktree, None)
+        commit_landing(worktree, message.rstrip(), settings)
     if run(["git", "rev-parse", "HEAD^{tree}"], worktree, None).strip() != final:
         raise error(f"the commits for the tasks of {epic} do not add up to the epic branch's tree, so nothing landed")
     return run(["git", "rev-parse", "HEAD"], worktree, None).strip()
