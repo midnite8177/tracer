@@ -31,7 +31,10 @@ and a confidence:
 Write the lane's findings to the report as a JSON list of `{"file", "line",
 "title", "note", "size", "confidence"}`, where `title` is the smell or rule
 and `note` says what it looks like here and the fix. A finding tied to no line, such as one about a commit subject,
-has `line` 0. Write `[]` when the lane
+has `line` 0. A finding about a comment that the diff deletes, such as a deleted
+Intent comment, also holds `"deleted"`, the comment's exact text as the diff's
+removed lines show it, without the diff's `-` marks, so the fix worker can put it back.
+The `line` is where the comment stood in the new file, or the nearest line of the code it explained. Write `[]` when the lane
 finds nothing. Change no other file, and end with the count of findings.
 
 The **Design** lane differs. The factory runs it on an epic's first review

@@ -171,6 +171,25 @@ class FixWorkerTests(ReviewCase):
 
         self.assertEqual([None], [each["line"] for each in self.fix_action_of(moved)["findings"]])
 
+    def test_a_finding_about_a_deleted_comment_reaches_the_fix_worker_with_the_deleted_text(self):
+        epic, printed = self.finish_epic_at_the_review()
+        why = "// the inner join drops rows with no till on purpose"
+        lost_intent = {**finding("Lost intent", "small", "high"), "deleted": why}
+
+        moved = self.reviewed(printed, {"comments": [lost_intent], "standards": [finding("Echo", "small", "high")]})
+
+        self.assertEqual([why, None], [each.get("deleted") for each in self.fix_action_of(moved)["findings"]])
+
+    def test_a_finding_whose_deleted_text_is_not_a_string_is_refused_and_nothing_is_written(self):
+        epic, printed = self.finish_epic_at_the_review()
+        self.write_lanes(printed, {"comments": [{**finding("Lost intent", "small", "high"), "deleted": 7}]})
+
+        done = self.report_review(epic)
+
+        self.assertEqual(1, done.returncode)
+        self.assertIn("deleted", done.stderr)
+        self.assertNotIn("review.head", self.metadata(epic))
+
     def test_low_confidence_findings_are_never_fixed_nor_filed_and_the_gate_lists_them(self):
         epic, printed = self.finish_epic_at_the_review()
         moved = self.reviewed(printed, self.FINDINGS)

@@ -257,6 +257,8 @@ Design lane reads the modules the epic touched, in a worker of their own,
 side by side.
 Each review finding names a file and line, a size (small, medium or large)
 and a confidence (high, medium or low, a grade unlike a question's percent).
+A finding about a comment the diff deleted also carries the deleted text, so
+the fix worker can put it back.
 Findings of low confidence are never fixed and are listed at the acceptance
 gate; small and medium ones go to the fix worker; large ones become open
 tasks outside the epic, linked discovered-from to it, for a bench or a later

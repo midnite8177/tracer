@@ -10,7 +10,8 @@ with none, the pass owes no review. The review cuts a detached worktree at .work
 branch's head and hands the scheduler one `review` action for each lane that runs, so the manager starts their
 workers side by side. Each lane's worker writes its findings to `review-<lane>.json` in the worktree's scratch
 folder: a JSON list of {"file", "line", "title", "note", "size", "confidence"}, where size is small, medium or large
-and confidence is high, medium or low. A lane that finds nothing writes an empty list.
+and confidence is high, medium or low. A finding about a comment the diff deleted also holds `deleted`, the comment's
+exact text, which the fix worker gets. A lane that finds nothing writes an empty list.
 
 The Comments, Standards and Spec lanes run on every review and read the files that changed since the fixed point.
 The Design lane runs only on the epic's first review. A settled review that held it sets the epic's
@@ -92,7 +93,8 @@ FIX_STAGE = Stage(name="fix", action=FIX_ACTION, prefix=FIX_PREFIX, state_key=No
 
 @dataclass(frozen=True)
 class Finding:
-    """One thing a review lane found at a line of a file, with how much work its fix is and how sure the lane is."""
+    """One thing a review lane found at a line of a file, with how much work its fix is and how sure the lane is. A
+    finding about a comment the diff deleted carries that text in `deleted`, so the fix worker can put it back."""
     lane: str
     file: str
     line: int | None
@@ -100,6 +102,7 @@ class Finding:
     note: str
     size: str
     confidence: str
+    deleted: str | None
 
     @property
     def place(self) -> str:
@@ -118,8 +121,9 @@ class Finding:
         return not self.is_unsure and self.size == LARGE
 
     def fields(self) -> dict:
-        return {"lane": self.lane, "file": self.file, "line": self.line, "title": self.title, "note": self.note,
-                "size": self.size, "confidence": self.confidence}
+        shown = {"lane": self.lane, "file": self.file, "line": self.line, "title": self.title, "note": self.note,
+                 "size": self.size, "confidence": self.confidence}
+        return shown if self.deleted is None else {**shown, "deleted": self.deleted}
 
 
 @dataclass(frozen=True)
@@ -158,7 +162,7 @@ class ReviewToRun:
         """The Design lane's findings for the hints. They are of low confidence, so the gate lists them and nothing
         fixes or files them."""
         return [Finding(DESIGN, each.file, each.line, f"Lizard hint: {each.name} passes the {each.metric} limit",
-                        hint_note(each), MEDIUM, LOW) for each in self.hints]
+                        hint_note(each), MEDIUM, LOW, None) for each in self.hints]
 
 
 @dataclass(frozen=True)
@@ -196,7 +200,17 @@ def finding_of(lane: str, value: object, where: str) -> Finding:
     confidence = value.get("confidence")
     if confidence not in CONFIDENCES:
         raise ReviewError(f"the confidence of {where} must be one of {', '.join(CONFIDENCES)}, not {confidence!r}")
-    return Finding(lane, texts["file"], line, texts["title"], texts["note"], size, confidence)
+    return Finding(lane, texts["file"], line, texts["title"], texts["note"], size, confidence,
+                   deleted_text(value.get("deleted"), where))
+
+
+def deleted_text(value: object, where: str) -> str | None:
+    """The text of the comment a finding says the diff deleted, or None when the finding names none."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ReviewError(f"the deleted text of {where} must be a string, not {value!r}")
+    return value if value.strip() else None
 
 
 def stored_findings(shown: dict, key: str) -> list[Finding]:

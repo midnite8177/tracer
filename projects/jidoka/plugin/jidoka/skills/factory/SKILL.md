@@ -594,7 +594,10 @@ the printed route, native Sonnet, with the prompt of a native batch.
    action's `base` and `head` to see what the epic changed. A file over
    40,000 bytes is too big for one Read, so for such a file it reads only
    the lines around the epic's hunks, with the Read tool's `offset` and
-   `limit`. It files no bead: it lists the work it finds outside
+   `limit`. It keeps every comment that says why the code has its shape, such
+   as why a block catches nothing, why an order matters or why a join leaves
+   rows out on purpose, when the code beside it shows that reason; the review
+   flags a deleted one as lost intent. It files no bead: it lists the work it finds outside
    those files in `discovered.json` in its action's `scratch` folder, a JSON
    list of objects with `title`, `description` and `placement`, where
    `placement` is `epic` when acceptance would reject the epic without the
@@ -724,7 +727,8 @@ the printed route, native Sonnet, with the prompt of a native batch.
    the action's `lane` alone, over `git diff <base> <head> -- <files>` with the
    action's `base`, `head` and `files`. It writes its findings to the action's
    `report`, a JSON list of `{"file", "line", "title", "note", "size",
-   "confidence"}`, and `[]` when it finds nothing. The `design` lane's prompt
+   "confidence"}`, with `"deleted"`, the exact text, on a finding about a
+   comment the diff deleted, and `[]` when it finds nothing. The `design` lane's prompt
    also holds the action's `files`, which it reads whole, and its `hints`,
    which it weighs and never copies into its report. Its ending is
    `{"outcome": "done"}` or `{"outcome": "failed", "why": "<one line>"}`.
@@ -849,13 +853,18 @@ the printed route, native Sonnet, with the prompt of a native batch.
    line `jidoka lap worktree: <worktree>`, the action's `worktree`. Its prompt
    holds the paths of the glossary and the house rules, each app's `name`,
    `test` and `test_target`, the pass slot and `slot_use`, every finding of the
-   action's `findings` with its `lane`, `file`, `line`, `title`, `note` and
-   `size`, and these limits: it works only in the worktree, edits only the
+   action's `findings` with its `lane`, `file`, `line`, `title`, `note`,
+   `size` and, when it has one, `deleted`, and these limits: it works only in the worktree, edits only the
    action's `files`, commits nothing, runs no `bd` command that changes
    anything, starts no workers, and asks no question. A bare command's tool result is its exit status: a
    non-zero exit comes back as an error with the code, so a step needs no
    `echo $?`. Its job: fix each finding, and leave alone one that turns
-   out wrong. Run only the test files its edits reach, and never an app's
+   out wrong. A finding with `deleted` is about a comment the tidy removed:
+   it puts that text back at `line`, in the file's comment style and indented
+   to the code it explains, when the text says why the code has its shape,
+   and it leaves the comment out when the text only narrates the code or the
+   code it explained is gone. A doubt about such a finding is no reason to
+   leave the comment out. Run only the test files its edits reach, and never an app's
    `test` command alone. Its ending is `{"outcome": "done"}` or
    `{"outcome": "failed", "why": "<one line>"}`. Write the event line
    `<epic-id> fix started: <findings> findings on <head>`.

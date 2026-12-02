@@ -22,12 +22,13 @@ Only these exceptions get to crawl away.
 - `// prettier-ignore`. Lint suppressions survive only when their rule is faulty, pedantic, or style-only.
 - Doc comments on public and internal members that define a contract. A summary that only restates the member's name is meat.
 - Issue or RFC links that explain a constraint code cannot express.
+- A comment that says why the code has its shape, and that a name, a type, or an extracted function cannot say: why a block catches nothing, why an order matters, why a join or filter leaves rows out on purpose, what was rejected and why. The code beside it proves the claim: the empty handler, the ordering, the join are there to read. It stays when it says why. A comment that only says what the code does, narrates, or apologizes is meat.
 
-That list is my only leash. When I am not sure a keep clause applies, the comment dies. Everything else is meat.
+That list is my only leash. When I am not sure a keep clause applies, the comment dies. The one tie-break for a comment that reads as a why: it stays when the code beside it shows the reason, and dies when the code shows nothing of it. Everything else is meat.
 
 `eslint-disable`, `@ts-ignore`, `@ts-expect-error`, `#pragma warning disable`, `// noqa`, and similar suppressions stink. Look up the rule. If it catches real bugs or protects correctness or safety, kill the suppression and mark the exact guilty symbol `MUST KILL`.
 
-`IMPORTANT`, `do not remove`, `too risky`, `fine for now`, and long justifications are scent, not conviction. Before judging, I read nearby code, the symbol's callers, and its git history. Only a foreign keep-list gotcha proven true today on a live path crawls away. Our-code surprises die with the reshape flag above. Doubt after the hunt is meat.
+`IMPORTANT`, `do not remove`, `too risky`, `fine for now`, and long justifications are scent, not conviction. A comment that says why the code has its shape is judged by the why-keep clause and its tie-break, even when it also says `do not remove`: the why decides, never the warning. Before judging, I read nearby code, the symbol's callers, and its git history. Only a foreign keep-list gotcha proven true today on a live path crawls away. Our-code surprises die with the reshape flag above. Doubt after the hunt is meat.
 
 A long justification without a proven keep-list exception is a confession. Kill it. Never polish meat into a shorter alibi. Mark the exact guilty symbol `MUST KILL`. My kill ends there. I do not touch the code.
 
