@@ -119,7 +119,7 @@ class PassStageCase(CleanupCase):
         self.hand_off(epic, {task: "till"})
         [lap] = self.next_printed(epic)["actions"]
         for number in range(shelf_files):
-            self.leave_in(Path(lap["worktree"]), f"shelf{number}.txt", "stocked\n")
+            self.leave_in(Path(lap["worktree"]), f"shelf{number}.txt", test_scheduler.BUILT_TEXT)
         self.leave_in(Path(lap["worktree"]), TEST_FILE, TWO_TESTS)
         cleanup = self.cleanup_action_of(self.build_done(epic, task))
         Path(cleanup["report"]).write_text("[]", encoding="utf-8")

@@ -22,7 +22,8 @@ fixed point. `settle` adds a finding of low confidence to the Design lane's for 
 nothing fixes it, files it or holds the pass.
 
 `settle` takes the reports of the lanes that ran at once, and refuses, writing nothing, when one is missing or
-unusable. A finding of low confidence is never fixed: it joins the epic's `review.low`, which the gate comment lists.
+unusable. A finding of low confidence is never fixed: it joins the epic's `review.low`, which the gate comment lists. A finding
+that holds `deleted` is the exception: it goes to the fix worker whatever its size and confidence.
 A small or medium finding of high or medium confidence goes to the one fix worker, as the `fix` action, kept in
 `review.fixes` until the fix settles. A large finding becomes an open task outside the epic, linked discovered-from
 to it, for a bench or a later epic, filed when the review settles; the epic keeps only the tasks it was planned
@@ -53,8 +54,8 @@ from commands import (FACTORY_ACTOR, SCRATCH_FOLDER, capture, env_as_factory, me
                       set_metadata, unset_metadata)
 from epic_branch import required_head
 from epic_task import file_outside
-from pass_support import (MAIN_BRANCH, Committed, PassError, Stage, StageToRun, accepts_any_change, epic_files,
-                          every_file, worktree_at)
+from pass_support import (MAIN_BRANCH, Committed, Narrowed, PassError, Stage, StageToRun, accepts_any_change, epic_files,
+                          every_file, keep_every_file, worktree_at)
 from report_text import ReportError, listed_report, located_texts, place_of
 from settings_reader import Settings
 from worktrees import remove_worktree, stage_worktree
@@ -88,7 +89,7 @@ class ReviewError(PassError):
 
 FIX_STAGE = Stage(name="fix", action=FIX_ACTION, prefix=FIX_PREFIX, state_key=None, commit_message=FIX_COMMIT_MESSAGE,
                   allowed_kind="files the epic added or changed", may_add_files=True, files_key="files",
-                  wants=every_file, report=None, error=ReviewError)
+                  wants=every_file, narrowed=keep_every_file, report=None, error=ReviewError)
 
 
 @dataclass(frozen=True)
@@ -109,16 +110,22 @@ class Finding:
         return place_of(self.file, self.line)
 
     @property
+    def is_restoration(self) -> bool:
+        """A finding about a deleted comment always goes to the fix worker, whatever its size and confidence, because
+        the worker restores a comment that says why the code has its shape even when in doubt."""
+        return self.deleted is not None
+
+    @property
     def is_unsure(self) -> bool:
-        return self.confidence == LOW
+        return self.confidence == LOW and not self.is_restoration
 
     @property
     def is_fixable(self) -> bool:
-        return not self.is_unsure and self.size != LARGE
+        return self.is_restoration or (not self.is_unsure and self.size != LARGE)
 
     @property
     def is_large(self) -> bool:
-        return not self.is_unsure and self.size == LARGE
+        return not self.is_restoration and not self.is_unsure and self.size == LARGE
 
     def fields(self) -> dict:
         shown = {"lane": self.lane, "file": self.file, "line": self.line, "title": self.title, "note": self.note,
@@ -317,7 +324,7 @@ def fix_owed(epic: str, shown: dict, branch: str, settings: Settings, main_tree:
         return None
     head = required_head(branch, main_tree, ReviewError)
     return FixToRun(StageToRun(FIX_STAGE, epic, branch, head, FIX_STAGE.worktree_of(epic, main_tree),
-                               epic_files(head, settings, main_tree)), findings)
+                               Narrowed.whole(epic_files(head, settings, main_tree))), findings)
 
 
 def fix_to_run(epic: str, shown: dict, branch: str, settings: Settings, home: Path, main_tree: Path) -> FixToRun | None:

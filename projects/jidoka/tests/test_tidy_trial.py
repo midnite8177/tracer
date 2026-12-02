@@ -19,8 +19,8 @@ STARTED_AT = 1_800_000_000
 CHILD_SECONDS = 90
 LOCAL_SECONDS = 95
 NATIVE_SECONDS = 40
-LOCALLY_TIDIED = "total = 1\n"
-NATIVELY_TIDIED = "total = one\n"
+LOCALLY_TIDIED = test_tidy.CLEAN
+NATIVELY_TIDIED = "total = one\n" + "".join(f"total = {number}\n" for number in range(2, 5))
 
 
 def trial_ref(epic: str) -> str:
@@ -207,9 +207,9 @@ class TheGateShowsBothTidiesTests(LocalRouteOnOpenCode, TheTrialRuns, test_gate_
 
         local, native = self.trial_html(epic).split("Native route")
 
-        self.assertIn("-total = 1  # add one", local)
+        self.assertIn("-total = 1  # add 1", local)
         self.assertIn("+total = 1</span>", local)
-        self.assertIn("-total = 1  # add one", native)
+        self.assertIn("-total = 1  # add 1", native)
         self.assertIn("+total = one</span>", native)
         self.assertNotIn("+total = one", local)
 

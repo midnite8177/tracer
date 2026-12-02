@@ -14,7 +14,8 @@ change works; `steps`, a list of numbered steps that reach the change in the run
 what no test or holdout checked. Every other part is read from git, bd, the repo settings and the jidoka home.
 
 The page reads top to bottom: In short, Before and after, How it works, What changed, Evidence, Assumptions, Design
-findings, Tests removed, Tidy trial, What nothing checked, Cost, Merge danger, Commit message and Decide. Tidy trial is
+findings, Tests removed, Tidy left out, Tidy trial, What nothing checked, Cost, Merge danger, Commit message and Decide.
+Tidy left out is there only when the epic's tidy batch limit cut files out of its tidy, and names them. Tidy trial is
 there only for an epic that ran the local-model trial (tidy_trial.py), and sets its two tidies side by side: for each
 the route, the model, the wall time, the files changed and the diff, and for the local one each batch, named as done by
 the local model or as fallen back to the native route's model, with a note on a batch whose child ran out the wall
@@ -53,6 +54,7 @@ import routes
 import settings_reader
 import recorded_validation
 import review
+import tidy
 import tidy_trial
 from acceptance import branch_and_head_at_the_gate, branch_moved_since_validation, main_moved_since_validation
 from commands import (COMMAND_TIMEOUT_SECONDS, CommandError, capture, keeping_reads, metadata_of, read_bead, run,
@@ -114,6 +116,7 @@ class GatePage:
     open_findings: tuple[design_findings.OpenFinding, ...]
     low_findings: tuple[review.Finding, ...]
     removals: tuple[cleanup.Removal, ...]
+    tidy_left_out: tuple[str, ...]
     trial: tuple[TrialTidyDiff, ...]
     hand_run: tuple[settings_reader.HandRunGroup,...]
     cost: tuple[str, ...]
@@ -232,7 +235,7 @@ def gather(epic: str, guide: Guide, home: Path, main_tree: Path) -> GatePage:
                     checkout_of(epic, branch, main_tree), settings.apps,
                     gate_items.gate_items(epic, str(shown.get("title") or ""), main_tree), tuple(findings),
                     tuple(review.stored_findings(shown, review.LOW_KEY)), tuple(cleanup.removed_before(shown)),
-                    trial_tidies(shown, main_tree), settings.hand_run(), cost_lines(shown),
+                    tuple(tidy.left_out_of(shown)), trial_tidies(shown, main_tree), settings.hand_run(), cost_lines(shown),
                     danger_lines(shown, branch, head, main_tree), gate_message.saved(epic, home, main_tree))
 
 
@@ -383,6 +386,11 @@ def trial_tidy_html(each: TrialTidyDiff) -> str:
     return f'<div class="example"><h3>{title}</h3>\n{figures}\n{who}\n{files}</div>'
 
 
+def tidy_left_out_html(page: GatePage) -> str:
+    return (paragraph("The epic's tidy batch limit cut these files out of the tidy, so no-comments and unslop did "
+                      "not read them.") + "\n" + bullets(page.tidy_left_out))
+
+
 def tidy_trial_html(page: GatePage) -> str:
     return ('<p>The epic ran its first pass\'s tidy twice from one head. The native tidy is on the epic branch, and '
             'the local one is kept only as evidence.</p>\n<div class="examples">\n'
@@ -426,6 +434,7 @@ def body(page: GatePage) -> str:
         section("Assumptions", assumptions(page), ""),
         section("Design findings", design_findings_html(page), ""),
         section("Tests removed", tests_removed(page), ""),
+        section("Tidy left out", tidy_left_out_html(page), "") if page.tidy_left_out else "",
         section("Tidy trial", tidy_trial_html(page), "") if page.trial else "",
         section("What nothing checked", unchecked(page), ""),
         section("Cost", bullets(page.cost), ""),

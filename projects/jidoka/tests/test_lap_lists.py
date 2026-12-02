@@ -396,7 +396,7 @@ class TidyWorktreeListsTests(test_tidy.TidyCase):
     """The lap list in the tidy worktree, which the workers of an epic's tidy batches share."""
 
     def test_a_tidy_worker_may_look_at_the_epics_change_with_git_but_never_write_a_file_with_output(self):
-        epic, printed = self.finish_epic_whose_task_built({"till.txt": "the till\n"})
+        epic, printed = self.finish_epic_whose_task_built({"till.txt": test_scheduler.BUILT_TEXT})
         action = self.tidy_action_of(printed)
 
         done = lap_lists("lap", Path(action["worktree"]), self.caller_env(self.home))

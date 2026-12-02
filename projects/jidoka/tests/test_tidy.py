@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -7,13 +8,15 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import test_gate_page  # noqa: E402
 import test_scheduler  # noqa: E402
 import test_validation  # noqa: E402
+from test_scheduler import tidy  # noqa: E402
 
 BUILT_FILE = "till.txt"
 OTHER_FILE = "README.md"
-COMMENTED = "total = 1  # add one\n"
-CLEAN = "total = 1\n"
+COMMENTED = "".join(f"total = {number}  # add {number}\n" for number in range(1, tidy.MIN_CHANGED_LINES + 1))
+CLEAN = "".join(f"total = {number}\n" for number in range(1, tidy.MIN_CHANGED_LINES + 1))
 TIDY_SUBJECT = "No comments and unslop"
 
 
@@ -71,7 +74,7 @@ class TidyStartsAfterTheTestCleanupTests(TidyCase):
         self.assertTrue(Path(action["worktree"]).is_dir())
 
     def test_each_tidy_action_carries_the_epics_base_and_no_diff(self):
-        files = {f"till_{number}.txt": f"total = {number}  # add one\n" for number in range(1, 6)}
+        files = {f"till_{number}.txt": COMMENTED for number in range(1, 6)}
         _, printed = self.finish_epic_whose_task_built(files)
 
         actions = self.tidy_actions_of(printed)
@@ -335,6 +338,113 @@ class TidyDiscoveredWorkTests(TidyCase):
         self.assertIn("discovered.json", done.stderr)
         self.assertEqual(head, test_validation.git(self.repo, "rev-parse", branch))
         self.assertNotIn("tidy.state", self.metadata(epic))
+
+
+class TidyLeavesFilesOutTests(TidyCase):
+    def finish_epic_that_built(self, files: dict[str, str], renames: dict[str, str], rules: list[str]) -> tuple[str, dict]:
+        """An epic under the factory rules whose one task built the files and renamed each old path in `renames` to
+        its new one; returns the epic and the moves printed when the task merged."""
+        epic = self.new_epic()
+        task = self.new_task_under(epic)
+        self.hand_off(epic, {task: "till"})
+        if rules:
+            self.rules_set(epic, *rules)
+        [action] = self.next_printed(epic)["actions"]
+        worktree = Path(action["worktree"])
+        for name, text in files.items():
+            self.leave_in(worktree, name, text)
+        for old, new in renames.items():
+            os.rename(worktree / old, worktree / new)
+        return epic, test_scheduler.SchedulerCase.build_done(self, epic, task)
+
+    def files_in_batches(self, printed: dict) -> list[str]:
+        return sorted(path for action in self.tidy_actions_of(printed) for path in action["files"])
+
+    def test_a_file_the_epic_only_renamed_is_in_no_tidy_batch(self):
+        _, printed = self.finish_epic_that_built({BUILT_FILE: COMMENTED}, {OTHER_FILE: "GUIDE.md"}, [])
+
+        self.assertEqual([BUILT_FILE], self.files_in_batches(printed))
+
+    def test_an_epic_that_only_renamed_files_hands_out_no_tidy(self):
+        epic, printed = self.finish_epic_that_built({}, {OTHER_FILE: "GUIDE.md"}, [])
+
+        self.assertEqual([], self.tidy_actions_of(printed))
+        self.assertNotIn("tidy.state", self.metadata(epic))
+
+    def test_a_file_whose_change_is_under_four_lines_is_in_no_tidy_batch(self):
+        files = {"till_three.txt": "a\nb\nc\n", "till_four.txt": "a\nb\nc\nd\n", OTHER_FILE: "shop, edited\n"}
+
+        _, printed = self.finish_epic_that_built(files, {}, [])
+
+        self.assertEqual(["till_four.txt"], self.files_in_batches(printed))
+
+    def test_a_file_with_a_non_ascii_name_that_the_epic_changed_a_lot_is_in_a_tidy_batch(self):
+        _, printed = self.finish_epic_that_built({"café.txt": COMMENTED, "till_small.txt": "a\n"}, {}, [])
+
+        [taken] = self.files_in_batches(printed)
+
+        self.assertIn("caf", taken)
+        self.assertNotIn("till_small", taken)
+
+    def test_the_tidys_worker_may_not_change_a_file_the_tidy_left_out(self):
+        epic, printed = self.finish_epic_that_built({BUILT_FILE: COMMENTED, "till_small.txt": "a\n"}, {}, [])
+        self.leave_in(Path(self.tidy_action_of(printed)["worktree"]), "till_small.txt", "b\n")
+
+        done = self.report_tidy(epic)
+
+        self.assertEqual(1, done.returncode)
+        self.assertIn("till_small.txt", done.stderr)
+
+    def test_the_factory_rule_caps_the_number_of_tidy_batches_and_the_settle_records_the_files_it_left_out(self):
+        files = {f"till_{number:02}.txt": COMMENTED for number in range(1, 12)}
+        epic, printed = self.finish_epic_that_built(files, {}, ["tidy_batch_limit=2"])
+
+        batches = [each["files"] for each in self.tidy_actions_of(printed)]
+        self.assertEqual(2, len(batches))
+        self.assertEqual(sorted(files)[:8], self.files_in_batches(printed))
+        done = self.report_tidy(epic)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(sorted(files)[8:], json.loads(self.metadata(epic)["tidy.left_out"]))
+
+    def test_an_epic_with_no_rule_gets_at_most_twenty_five_tidy_batches(self):
+        files = {f"till_{number:03}.txt": COMMENTED for number in range(1, 111)}
+
+        _, printed = self.finish_epic_that_built(files, {}, [])
+
+        self.assertEqual(25, len(self.tidy_actions_of(printed)))
+        self.assertEqual(sorted(files)[:100], self.files_in_batches(printed))
+
+
+class TidyLeftOutOnTheGateTests(TidyCase, test_gate_page.GatePageCase):
+    def epic_at_the_gate_after_a_capped_tidy(self, files: dict[str, str]) -> str:
+        epic = self.new_epic()
+        task = self.new_task_under(epic)
+        self.hand_off(epic, {task: "till"})
+        self.rules_set(epic, "tidy_batch_limit=1")
+        [action] = self.next_printed(epic)["actions"]
+        for name, text in files.items():
+            self.leave_in(Path(action["worktree"]), name, text)
+        printed = test_scheduler.SchedulerCase.build_done(self, epic, task)
+        self.assertEqual("pass", self.settle_tidy_and_review(printed)["validation"]["result"])
+        self.assertEqual("waiting", self.metadata(epic)["gate.state"])
+        return epic
+
+    def test_the_gate_page_names_the_files_the_cap_left_out_of_the_tidy(self):
+        files = {f"till_{number}.txt": COMMENTED for number in range(1, 7)}
+        epic = self.epic_at_the_gate_after_a_capped_tidy(files)
+
+        left_out = test_gate_page.section_of(self.page_for(epic), "Tidy left out")
+
+        for name in sorted(files)[4:]:
+            self.assertIn(name, left_out)
+        for name in sorted(files)[:4]:
+            self.assertNotIn(name, left_out)
+
+    def test_the_gate_page_has_no_tidy_left_out_section_when_the_cap_left_nothing_out(self):
+        epic = self.epic_at_the_gate_after_a_capped_tidy({BUILT_FILE: COMMENTED})
+
+        self.assertNotIn("Tidy left out", self.page_for(epic))
 
 
 if __name__ == "__main__":

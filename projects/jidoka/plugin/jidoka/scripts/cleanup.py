@@ -27,7 +27,7 @@ from pathlib import Path, PurePosixPath
 
 import pass_support
 from commands import env_as_factory, metadata_of, read_bead, run, set_metadata
-from pass_support import PassError, Stage, StageToRun
+from pass_support import PassError, Stage, StageToRun, keep_every_file
 from report_text import listed_report
 from settings_reader import Settings
 
@@ -78,7 +78,7 @@ def is_test_path(path: str) -> bool:
 STAGE = Stage(name="test cleanup", action=ACTION, prefix="cleanup-", state_key=STATE_KEY,
               commit_message="Test cleanup", allowed_kind="tests the epic added or changed", may_add_files=False,
               files_key="tests",
-              wants=is_test_path, report=REPORT, error=CleanupError)
+              wants=is_test_path, narrowed=keep_every_file, report=REPORT, error=CleanupError)
 
 
 def removed_before(shown: dict) -> list[Removal]:

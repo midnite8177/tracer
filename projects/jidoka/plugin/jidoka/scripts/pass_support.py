@@ -41,12 +41,29 @@ def count_of(shown: dict, key: str) -> int:
 
 
 @dataclass(frozen=True)
+class Narrowed:
+    """The files a stage's worker is handed, in `batches` in the order the stage hands them out (one batch of every
+    file for a stage that does not split its files), and `left_out`, the files the stage wanted and cut off."""
+    batches: list[list[str]]
+    left_out: list[str]
+
+    @property
+    def files(self) -> list[str]:
+        return [path for batch in self.batches for path in batch]
+
+    @staticmethod
+    def whole(files: list[str]) -> Narrowed:
+        return Narrowed([files] if files else [], [])
+
+
+@dataclass(frozen=True)
 class Stage:
     """A stage of a pass whose worker edits files in a detached worktree of its own: its name in a refusal, the
     action it prints, the prefix of its worktree's folder, the metadata key that records it done (none for a stage that
     is owed by other means), the commit it settles with, which files of the epic it may touch and how the action
-    names them, whether its worker may also add a file that is not at the epic's head, the report its worker writes
-    in the scratch folder (none when the stage has no report), and the error it raises."""
+    names them, how it narrows those files to the ones its worker is handed (given the files, the epic as bd shows it,
+    the epic branch's head and the main tree), whether its worker may also add a file that is not at the epic's head,
+    the report its worker writes in the scratch folder (none when the stage has no report), and the error it raises."""
     name: str
     action: str
     prefix: str
@@ -56,6 +73,7 @@ class Stage:
     may_add_files: bool
     files_key: str
     wants: Callable[[str], bool]
+    narrowed: Callable[[list[str], dict, str, Path], Narrowed]
     report: str | None
     error: type[PassError]
 
@@ -69,13 +87,17 @@ class Stage:
 @dataclass(frozen=True)
 class StageToRun:
     """What a stage owes: the commit its worker starts from, the worktree where one belongs, and the files it may
-    touch."""
+    touch, as the stage narrowed them."""
     stage: Stage
     epic: str
     branch: str
     head: str
     worktree: Path
-    files: list[str]
+    narrowed: Narrowed
+
+    @property
+    def files(self) -> list[str]:
+        return self.narrowed.files
 
     @property
     def scratch(self) -> Path:
@@ -112,6 +134,10 @@ def every_file(path: str) -> bool:
     return True
 
 
+def keep_every_file(files: list[str], shown: dict, head: str, main_tree: Path) -> Narrowed:
+    return Narrowed.whole(files)
+
+
 def accepts_any_change(changed: list[str]) -> None:
     """The check of a stage whose worker reports nothing that the change must agree with."""
 
@@ -122,10 +148,11 @@ def owed(stage: Stage, epic: str, shown: dict, branch: str, settings: Settings, 
     if stage.is_done(shown):
         return None
     head = required_head(branch, main_tree, stage.error)
-    files = [path for path in epic_files(head, settings, main_tree) if stage.wants(path)]
-    if not files:
+    wanted = [path for path in epic_files(head, settings, main_tree) if stage.wants(path)]
+    narrowed = stage.narrowed(wanted, shown, head, main_tree) if wanted else Narrowed.whole([])
+    if not narrowed.files:
         return None
-    return StageToRun(stage, epic, branch, head, stage.worktree_of(epic, main_tree), files)
+    return StageToRun(stage, epic, branch, head, stage.worktree_of(epic, main_tree), narrowed)
 
 
 def to_run(stage: Stage, epic: str, shown: dict, branch: str, settings: Settings, home: Path,

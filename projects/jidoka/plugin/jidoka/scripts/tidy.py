@@ -4,7 +4,10 @@ batches, side by side, without asking anyone.
 The scheduler calls `to_run` once every task of an epic is closed and its test cleanup is done. When the epic branch
 differs from main in files outside every app's acceptance folder, which is protected, it cuts a detached worktree at
 .worktrees/tidy-<epic> from the epic branch's head and hands the scheduler one `tidy` action for each tidy batch, each
-for a worker on the local tier. A batch is a slice of those files, sorted by path, of at most BATCH_FILES files and,
+for a worker on the local tier. A file that only moved, and a file whose change adds and deletes fewer than
+MIN_CHANGED_LINES lines, are not among those files, and the epic's `tidy_batch_limit` factory rule caps the batches.
+The files that would fill the batches past it are left out, and the settle records them in `tidy.left_out`, which the
+gate page names. A batch is a slice of the remaining files, sorted by path, of at most BATCH_FILES files and,
 unless it holds one file, at most BATCH_BYTES bytes at the epic branch's head, so no worker runs out of effort before
 it has read its files. The batches share the worktree and its head, and each has a scratch folder of its own,
 .scratch/batch-<n>. Each action also holds `base`, the commit where the epic branch left main, so a worker can see what
@@ -26,6 +29,8 @@ stage and the `TidyRoute` of each tidy, and `settle_recording` for the tidy that
 """
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -33,9 +38,10 @@ from pathlib import Path
 import discovered
 import pass_support
 import routes
-from commands import env_as_factory, read_bead, run, set_metadata
-from pass_support import (MAIN_BRANCH, Committed, PassError, Stage, StageToRun, accepts_any_change, every_file,
-                          worktree_at)
+import rules
+from commands import env_as_factory, metadata_of, read_bead, run, set_metadata
+from pass_support import (MAIN_BRANCH, Committed, Narrowed, PassError, Stage, StageToRun, accepts_any_change,
+                          every_file, worktree_at)
 from settings_reader import Settings
 
 STATE_KEY = "tidy.state"
@@ -44,16 +50,12 @@ AREA = "tidy"
 BATCH_FILES = 4
 BATCH_BYTES = 40_000
 BATCH_FOLDER_PREFIX = "batch-"
+LEFT_OUT_KEY = "tidy.left_out"
+MIN_CHANGED_LINES = 4
 
 
 class TidyError(PassError):
     """A reason the tidy writes nothing more, worded for the person who reads stderr."""
-
-
-STAGE = Stage(name="tidy", action=ACTION, prefix="tidy-", state_key=STATE_KEY,
-              commit_message="No comments and unslop", allowed_kind="files the epic added or changed",
-              may_add_files=True, files_key="files", wants=every_file, report=None, error=TidyError)
-LOCAL_STAGE = replace(STAGE, prefix="local-tidy-")
 
 
 @dataclass(frozen=True)
@@ -78,13 +80,16 @@ class TidyRoute:
 
 @dataclass(frozen=True)
 class TidyToRun:
-    """The tidy a pass owes: the stage over every file of the epic, which the settle checks the worktree against, the
-    tidy batches its workers take, in order, the epic's base, and the route of the tidy when the local-model trial runs
-    it, which every action names."""
+    """The tidy a pass owes: the stage over the files the tidy takes, which the settle checks the worktree against, the
+    epic's base, and the route of the tidy when the local-model trial runs it, which every action names. The tidy
+    batches its workers take are the batches the stage narrowed to."""
     stage: StageToRun
-    batches: list[list[str]]
     base: str
     route: TidyRoute | None
+
+    @property
+    def batches(self) -> list[list[str]]:
+        return self.stage.narrowed.batches
 
     def scratch_of(self, number: int) -> Path:
         return self.stage.scratch / f"{BATCH_FOLDER_PREFIX}{number}"
@@ -117,15 +122,16 @@ def batches_of(files: list[SizedFile], most_files: int, most_bytes: int) -> list
     return batches
 
 
-def sizes_at(head: str, files: list[str], main_tree: Path) -> list[SizedFile]:
-    """Each file with its size in the commit, read from git, so the batches stay the same while the head does."""
+def sizes_at(head: str, files: list[str], main_tree: Path) -> dict[str, int]:
+    """The size of each of the files, which are raw paths, in the commit, read from git, so the batches stay the same
+    while the head does. A file the commit does not hold has size 0."""
     listed = run(["git", "--literal-pathspecs", "ls-tree", "-r", "-l", "-z", head, "--", *files], main_tree, None)
-    sizes = {}
+    sizes = {path: 0 for path in files}
     for entry in filter(None, listed.split("\0")):
         described, path = entry.split("\t", 1)
         size = described.split()[3]
         sizes[path] = int(size) if size.isdigit() else 0
-    return [SizedFile(path, sizes.get(path, 0)) for path in files]
+    return sizes
 
 
 def base_of(head: str, main_tree: Path) -> str:
@@ -138,9 +144,78 @@ def diff_of(base: str, head: str, files: list[str], main_tree: Path) -> str:
     return run(["git", "--literal-pathspecs", "diff", base, head, "--", *files], main_tree, None)
 
 
+def changed_lines_of(head: str, main_tree: Path) -> dict[str, int]:
+    """The lines the epic added and deleted in each file, from main to the head, with a renamed file under its new
+    path. A file that only moved has none, and neither has a binary file."""
+    listed = run(["git", "diff", "--numstat", "-z", "--find-renames", f"{MAIN_BRANCH}...{head}"], main_tree,
+                 None).split("\0")
+    lines: dict[str, int] = {}
+    index = 0
+    while index < len(listed) and listed[index]:
+        added, deleted, path = listed[index].split("\t", 2)
+        index += 1
+        if not path:
+            path = listed[index + 1]
+            index += 2
+        lines[path] = int(added) + int(deleted) if added.isdigit() and deleted.isdigit() else 0
+    return lines
+
+
+QUOTED_ESCAPE = re.compile(rb'\\([0-7]{3}|[abtnvfr"\\])')
+QUOTED_CONTROL = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+def raw_path_of(listed: str) -> str:
+    """The path as git stores it, from the way a name-only listing prints it: git wraps a path with a non-ASCII or
+    control character in double quotes and escapes those characters, and the NUL-delimited listings print it as is."""
+    if len(listed) < 2 or not (listed.startswith('"') and listed.endswith('"')):
+        return listed
+
+    def unescaped(found: re.Match[bytes]) -> bytes:
+        escape = found.group(1).decode()
+        return bytes([int(escape, 8) if escape.isdigit() else QUOTED_CONTROL[escape]])
+
+    return QUOTED_ESCAPE.sub(unescaped, listed[1:-1].encode()).decode("utf-8", "surrogateescape")
+
+
+def select(files: list[str], shown: dict, head: str, main_tree: Path) -> Narrowed:
+    """The tidy batches over the files a tidy takes, and the files it leaves out. It leaves out a file that only
+    moved and a file whose change is under MIN_CHANGED_LINES lines, then cuts the rest off after the epic's tidy
+    batch limit of batches. The files keep the form the other stages' lists give them, and the lookups in git's
+    NUL-delimited listings go by each file's raw path."""
+    raw = {path: raw_path_of(path) for path in files}
+    changed = changed_lines_of(head, main_tree)
+    worth = [path for path in files if changed.get(raw[path], 0) >= MIN_CHANGED_LINES]
+    sizes = sizes_at(head, [raw[path] for path in worth], main_tree)
+    batches = batches_of([SizedFile(path, sizes[raw[path]]) for path in worth], BATCH_FILES, BATCH_BYTES)
+    limit = rules.of_epic(shown).tidy_batch_limit
+    return Narrowed(batches[:limit], [path for batch in batches[limit:] for path in batch])
+
+
+def left_out_of(shown: dict) -> list[str]:
+    """The files the epic's tidy left out for its batch limit, as the settle recorded them; none when it recorded
+    none."""
+    stored = metadata_of(shown).get(LEFT_OUT_KEY)
+    if stored in (None, ""):
+        return []
+    try:
+        listed = json.loads(stored) if isinstance(stored, str) else stored
+    except ValueError as error:
+        raise TidyError(f"the {LEFT_OUT_KEY} metadata of the epic cannot be read: {error}") from error
+    if not isinstance(listed, list) or not all(isinstance(path, str) for path in listed):
+        raise TidyError(f"the {LEFT_OUT_KEY} metadata of the epic is not a list of paths")
+    return listed
+
+
+STAGE = Stage(name="tidy", action=ACTION, prefix="tidy-", state_key=STATE_KEY,
+              commit_message="No comments and unslop", allowed_kind="files the epic added or changed",
+              may_add_files=True, files_key="files", wants=every_file, narrowed=select, report=None,
+              error=TidyError)
+LOCAL_STAGE = replace(STAGE, prefix="local-tidy-")
+
+
 def tidy_of(found: StageToRun, route: TidyRoute | None, main_tree: Path) -> TidyToRun:
-    batches = batches_of(sizes_at(found.head, found.files, main_tree), BATCH_FILES, BATCH_BYTES)
-    return TidyToRun(found, batches, base_of(found.head, main_tree), route)
+    return TidyToRun(found, base_of(found.head, main_tree), route)
 
 
 def to_run(epic: str, shown: dict, branch: str, settings: Settings, home: Path, main_tree: Path) -> TidyToRun | None:
@@ -209,9 +284,12 @@ def settle_recording(epic: str, branch: str, settings: Settings, home: Path, mai
     shown = read_bead(epic, main_tree)
     found = pass_support.owed_in_worktree(STAGE, epic, shown, branch, settings, main_tree)
     findings = discovered_work(batch_folders(found.scratch))
-    settled = pass_support.settle_worktree(found, accepts_any_change, settings, home, main_tree)
+    left_out = found.narrowed.left_out
+    settled =pass_support.settle_worktree(found, accepts_any_change, settings, home, main_tree)
     env = env_as_factory()
     run(["bd", "comment", epic, settled.comment(STAGE.commit_message)], main_tree, env)
-    run(["bd", "update", epic, *set_metadata((STATE_KEY, pass_support.DONE), *recorded(settled))], main_tree, env)
+    run(["bd", "update", epic, *set_metadata((STATE_KEY, pass_support.DONE),
+                                         (LEFT_OUT_KEY, json.dumps(left_out, separators=(",", ":"))),
+                                         *recorded(settled))], main_tree, env)
     discovered.file_findings(findings, epic, AREA, epic, main_tree)
     return settled

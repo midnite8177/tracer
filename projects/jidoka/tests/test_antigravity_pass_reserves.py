@@ -66,7 +66,7 @@ class PassReserveCase(test_review.ReviewCase):
         task = self.new_task_under(epic)
         self.hand_off(epic, {task: "till"})
         [action] = self.next_printed(epic)["actions"]
-        self.leave_in(Path(action["worktree"]), "till.txt", "built\n")
+        self.leave_in(Path(action["worktree"]), "till.txt", test_scheduler.BUILT_TEXT)
         self.leave_in(Path(action["worktree"]), TEST_FILE, TWO_TESTS)
         test_scheduler.SchedulerCase.build_done(self, epic, task)
         return epic
@@ -76,7 +76,7 @@ class PassReserveCase(test_review.ReviewCase):
         task = self.new_task_under(epic)
         self.hand_off(epic, {task: "till"})
         [action] = self.next_printed(epic)["actions"]
-        self.leave_in(Path(action["worktree"]), "till.txt", "built\n")
+        self.leave_in(Path(action["worktree"]), "till.txt", test_scheduler.BUILT_TEXT)
         printed = test_scheduler.SchedulerCase.build_done(self, epic, task)
         self.assertEqual(["tidy"], self.actions_of(printed))
         return epic

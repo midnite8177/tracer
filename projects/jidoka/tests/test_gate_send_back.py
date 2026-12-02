@@ -55,7 +55,7 @@ class SendBackCase(test_gate.GateCase):
         task = self.new_task_under(epic)
         self.hand_off(epic, {task: "till"})
         [action] = self.next_printed(epic)["actions"]
-        self.leave_in(Path(action["worktree"]), self.work_file(task), "built\n")
+        self.leave_in(Path(action["worktree"]), self.work_file(task), test_scheduler.BUILT_TEXT)
         self.leave_in(Path(action["worktree"]), TEST_FILE, TWO_TESTS)
         printed = self.build_done(epic, task)
         [cleanup] = [each for each in printed["actions"] if each["action"] == "test-cleanup"]

@@ -207,8 +207,11 @@ _Avoid_: Test pruning, test pass
 **Tidy**:
 The stage of a pass after test cleanup, which runs no-comments and unslop
 over the files the epic added or changed outside the acceptance folders, in
-tidy batches side by side on the local tier, with no human prompt. It edits
-only those files and may add a new file, never in an acceptance folder, and
+tidy batches side by side on the local tier, with no human prompt. It leaves
+out a file that only moved and a file whose change is a few lines, and a
+factory rule, `tidy_batch_limit`, caps the batches. It leaves out the files past the cap
+too, and the gate page names them. It edits
+only the files it takes and may add a new file, never in an acceptance folder, and
 once every batch's worker is done a script commits their changes as one
 commit of their own. The local tier can route to t3 OpenCode: each batch then
 runs as a child task started in T3's auto-accept-edits mode, so its edits go
@@ -258,9 +261,10 @@ side by side.
 Each review finding names a file and line, a size (small, medium or large)
 and a confidence (high, medium or low, a grade unlike a question's percent).
 A finding about a comment the diff deleted also carries the deleted text, so
-the fix worker can put it back.
-Findings of low confidence are never fixed and are listed at the acceptance
-gate; small and medium ones go to the fix worker; large ones become open
+the fix worker can put it back; it goes to the fix worker whatever its size
+and confidence.
+Other findings of low confidence are never fixed and are listed at the
+acceptance gate; small and medium ones go to the fix worker; large ones become open
 tasks outside the epic, linked discovered-from to it, for a bench or a later
 epic. A later pass reviews only what changed since the last review.
 _Avoid_: Code review, audit, spec review

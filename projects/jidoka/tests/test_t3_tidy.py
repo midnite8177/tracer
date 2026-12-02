@@ -82,14 +82,15 @@ class AT3TidyBatchStartsAsAnOpenCodeChildTaskTests(T3TidyCase):
         task = self.started(action)["delegate_task"]["task"]
 
         self.assertIn(f"{action['worktree']}/{test_tidy.BUILT_FILE}", task)
-        self.assertIn("+" + test_tidy.COMMENTED.strip(), task)
+        for line in test_tidy.COMMENTED.splitlines():
+            self.assertIn("+" + line, task)
         self.assertIn("Run no shell command", task)
         self.assertIn("edit tool", task)
         self.assertIn(f"{action['scratch']}/discovered.json", task)
         self.assertIn("Unattended", task)
 
     def test_the_task_holds_only_the_diff_of_its_own_batch(self):
-        _, printed = self.finish_epic_whose_task_built({f"till_{number}.txt": f"total = {number}  # one\n"
+        _, printed = self.finish_epic_whose_task_built({f"till_{number}.txt": test_tidy.COMMENTED
                                                         for number in range(1, 6)})
         first, second = self.tidy_actions_of(printed)
 

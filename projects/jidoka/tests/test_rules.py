@@ -110,7 +110,7 @@ class FactoryRulesTests(test_scheduler.SchedulerCase):
         wanted = {"lap_test_scope": "full", "lap_limit": 1, "wall_clocks": {"build": 30}, "passes": 2,
                   "discovered_bugs_into_epic": True, "extra_commands": ["make lint"],
                   "tier_routes": {"deep": "opus-high"}, "stage_tiers": {"build": "deep"}, "budget": 12.5,
-                  "reserves": {"home": 0.2}, "commits_on_main": "per_task", "local_trial": True}
+                  "reserves": {"home": 0.2}, "commits_on_main": "per_task", "local_trial": True, "tidy_batch_limit": 10}
 
         self.rules_set(epic, *(f"{name}={json.dumps(value)}" for name, value in wanted.items()))
 
@@ -127,6 +127,16 @@ class FactoryRulesTests(test_scheduler.SchedulerCase):
         self.assertEqual(1, done.returncode)
         self.assertIn("local_trial must be true or false", done.stderr)
         self.assertNotIn("rules.local_trial", self.metadata(epic))
+
+    def test_the_tidy_batch_limit_is_a_whole_number_above_zero_and_nothing_else(self):
+        epic = self.handed_off_epic(1)
+
+        for value in ("0", "-3", "2.5", "true", "many"):
+            done = self.rules("set", epic, f"tidy_batch_limit={value}")
+
+            self.assertEqual(1, done.returncode, value)
+            self.assertIn("tidy_batch_limit must be a whole number above zero", done.stderr)
+        self.assertNotIn("rules.tidy_batch_limit", self.metadata(epic))
 
     def test_a_bare_word_is_taken_as_text_and_a_change_names_the_value_it_replaced(self):
         epic = self.handed_off_epic(1)

@@ -28,6 +28,9 @@ The settings:
   local_trial                true to make the epic's first pass run the tidy twice from the same head: on the
                              local tier's route, kept on a ref of its own as evidence, and native, which lands on
                              the epic branch.
+  tidy_batch_limit           the most tidy batches one tidy hands out, a whole number above zero; the files
+                             past them are left out of the tidy and named on the gate page. Without it the limit
+                             is 25.
 
 `show <epic>` prints the epic, its settings and its guidance as JSON.
 
@@ -86,6 +89,8 @@ PER_TASK = "per_task"
 COMMITS_ON_MAIN = [ONE_COMMIT, PER_TASK]
 EXTRA_COMMANDS = "extra_commands"
 LOCAL_TRIAL = "local_trial"
+TIDY_BATCH_LIMIT = "tidy_batch_limit"
+DEFAULT_TIDY_BATCH_LIMIT = 25
 
 
 class RulesError(Exception):
@@ -129,6 +134,7 @@ SETTINGS: dict[str, tuple[Callable[[object], bool], str]] = {
                  "an object of account names to a share above 0 and below 1"),
     "commits_on_main": (lambda value: value in COMMITS_ON_MAIN, f"one of {', '.join(COMMITS_ON_MAIN)}"),
     LOCAL_TRIAL: (lambda value: isinstance(value, bool), "true or false"),
+    TIDY_BATCH_LIMIT: (is_positive_whole, "a whole number above zero"),
 }
 
 @dataclass(frozen=True)
@@ -158,6 +164,12 @@ class Rules:
     def local_trial(self) -> bool:
         """Whether the epic's first pass runs the tidy twice: on the local route, and native."""
         return self.settings.get(LOCAL_TRIAL) is True
+
+    @property
+    def tidy_batch_limit(self) -> int:
+        """The most tidy batches one tidy hands out."""
+        held = self.settings.get(TIDY_BATCH_LIMIT)
+        return held if isinstance(held, int) else DEFAULT_TIDY_BATCH_LIMIT
 
     @property
     def commits_on_main(self) -> str:

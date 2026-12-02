@@ -31,7 +31,7 @@ class ReviewCase(test_validation.ValidationCase):
         task = self.new_task_under(epic)
         self.hand_off(epic, {task: "till"})
         [action] = self.next_printed(epic)["actions"]
-        self.leave_in(Path(action["worktree"]), BUILT_FILE, "total = 1\n")
+        self.leave_in(Path(action["worktree"]), BUILT_FILE, test_scheduler.BUILT_TEXT)
         return epic, self.tidied(test_scheduler.SchedulerCase.build_done(self, epic, action["task"]))
 
     def tidied(self, printed: dict) -> dict:
@@ -179,6 +179,17 @@ class FixWorkerTests(ReviewCase):
         moved = self.reviewed(printed, {"comments": [lost_intent], "standards": [finding("Echo", "small", "high")]})
 
         self.assertEqual([why, None], [each.get("deleted") for each in self.fix_action_of(moved)["findings"]])
+
+    def test_a_finding_about_a_deleted_comment_goes_to_the_fix_worker_whatever_its_size_and_confidence(self):
+        epic, printed = self.finish_epic_at_the_review()
+        why = "// the inner join drops rows with no till on purpose"
+        unsure = {**finding("Lost intent", "small", "low"), "deleted": why}
+        large = {**finding("Lost order", "large", "high"), "deleted": why}
+
+        moved = self.reviewed(printed, {"comments": [unsure, large]})
+
+        self.assertEqual(["Lost intent", "Lost order"], [each["title"] for each in self.fix_action_of(moved)["findings"]])
+        self.assertEqual(([], []), (moved["review"]["filed"], moved["review"]["low"]))
 
     def test_a_finding_whose_deleted_text_is_not_a_string_is_refused_and_nothing_is_written(self):
         epic, printed = self.finish_epic_at_the_review()

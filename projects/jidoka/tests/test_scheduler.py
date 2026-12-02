@@ -23,6 +23,11 @@ HANDOFF = PLUGIN / "scripts" / "handoff.py"
 RULES = PLUGIN / "scripts" / "rules.py"
 MERGE_GATE = PLUGIN / "scripts" / "merge_gate.py"
 SAVED_PRICE_PAGES = HERE / "fixtures" / "pricing"
+sys.path.insert(0, str(PLUGIN / "scripts"))
+import tidy  # noqa: E402
+
+BUILT_TEXT = "built\n" * tidy.MIN_CHANGED_LINES
+REBUILT_TEXT = "rebuilt\n" * tidy.MIN_CHANGED_LINES
 
 RUN_TIMEOUT_SECONDS = 120
 TEST_SESSION_ID = "scheduler-test-session"
@@ -2756,7 +2761,7 @@ class FullTrackCase(SchedulerCase):
         (lap.worktree / ".scratch" / "research-brief.md").write_text(self.BRIEF, encoding="utf-8")
         return self.report_printed(lap.epic, lap.task, "done")
 
-    def finish_build(self, lap: OpenLap, text: str = "built\n") -> dict:
+    def finish_build(self, lap: OpenLap, text: str = BUILT_TEXT) -> dict:
         self.leave_in(lap.worktree, "card.txt", text)
         return self.build_done(lap.epic, lap.task)
 
@@ -2829,7 +2834,7 @@ class FullTrackLapTests(FullTrackCase):
         self.assertTrue(any("adds a flag the task does not ask for" in text for text in self.texts(lap.task)))
         self.assertFalse((lap.worktree / ".scratch" / "spec-check.json").exists())
 
-        rebuilt = self.finish_build(lap, "rebuilt\n")
+        rebuilt = self.finish_build(lap, REBUILT_TEXT)
         merged = self.pass_the_spec_check(lap)
 
         self.assertEqual((["spec-check"], []), (self.stages_of(rebuilt), self.stages_of(merged)))
@@ -2857,7 +2862,7 @@ class FullTrackLapTests(FullTrackCase):
         self.finish_build(lap)
         self.write_outcome_block(lap, self.send_back_block("first finding"))
         self.report_printed(lap.epic, lap.task, "send back")
-        self.finish_build(lap, "rebuilt\n")
+        self.finish_build(lap, REBUILT_TEXT)
         self.write_outcome_block(lap, self.send_back_block("second finding"))
 
         parked = self.report_printed(lap.epic, lap.task, "send back")
@@ -2948,7 +2953,7 @@ class FullTrackLapTests(FullTrackCase):
 
     def test_a_simple_track_lap_starts_at_the_build_and_merges_with_no_spec_check(self):
         lap = self.open_one_lap()
-        self.leave_in(lap.worktree, "card.txt", "built\n")
+        self.leave_in(lap.worktree, "card.txt", BUILT_TEXT)
 
         merged = self.build_done(lap.epic, lap.task)
 
@@ -3098,7 +3103,7 @@ class AppCheckTests(FullTrackCase):
         self.write_report(lap, self.red_report())
         self.report_printed(lap.epic, lap.task, "done")
 
-        rebuilt = self.finish_build(lap, "rebuilt\n")
+        rebuilt = self.finish_build(lap, REBUILT_TEXT)
         self.write_report(lap, self.green_report())
         checked = self.report_printed(lap.epic, lap.task, "done")
 
@@ -3111,7 +3116,7 @@ class AppCheckTests(FullTrackCase):
         self.finish_build(lap)
         self.write_report(lap, self.red_report())
         self.report_printed(lap.epic, lap.task, "done")
-        self.finish_build(lap, "rebuilt\n")
+        self.finish_build(lap, REBUILT_TEXT)
         self.write_report(lap, self.green_report())
         self.report_printed(lap.epic, lap.task, "done")
         self.write_outcome_block(lap, self.send_back_block("an extra"))
@@ -3126,7 +3131,7 @@ class AppCheckTests(FullTrackCase):
         self.finish_build(lap)
         self.write_report(lap, self.red_report())
         self.report_printed(lap.epic, lap.task, "done")
-        self.finish_build(lap, "rebuilt\n")
+        self.finish_build(lap, REBUILT_TEXT)
         self.write_report(lap, self.red_report())
 
         parked = self.report_printed(lap.epic, lap.task, "done")
