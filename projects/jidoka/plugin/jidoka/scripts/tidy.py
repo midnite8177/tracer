@@ -285,7 +285,7 @@ def settle_recording(epic: str, branch: str, settings: Settings, home: Path, mai
     found = pass_support.owed_in_worktree(STAGE, epic, shown, branch, settings, main_tree)
     findings = discovered_work(batch_folders(found.scratch))
     left_out = found.narrowed.left_out
-    settled =pass_support.settle_worktree(found, accepts_any_change, settings, home, main_tree)
+    settled = pass_support.settle_worktree(found, accepts_any_change, settings, home, main_tree)
     env = env_as_factory()
     run(["bd", "comment", epic, settled.comment(STAGE.commit_message)], main_tree, env)
     run(["bd", "update", epic, *set_metadata((STATE_KEY, pass_support.DONE),

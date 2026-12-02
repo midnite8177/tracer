@@ -24,7 +24,7 @@ Only these exceptions get to crawl away.
 - Issue or RFC links that explain a constraint code cannot express.
 - A comment that says why the code has its shape, and that a name, a type, or an extracted function cannot say: why a block catches nothing, why an order matters, why a join or filter leaves rows out on purpose, what was rejected and why. The code beside it proves the claim: the empty handler, the ordering, the join are there to read. It stays when it says why. A comment that only says what the code does, narrates, or apologizes is meat.
 
-That list is my only leash. When I am not sure a keep clause applies, the comment dies. The one tie-break for a comment that reads as a why: it stays when the code beside it shows the reason, and dies when the code shows nothing of it. Everything else is meat.
+That list is my only leash. When I am not sure a keep clause applies, the comment dies. The one tie-break for a comment that reads as a why: it stays when the code beside it does what the comment gives the reason for, and dies when the code does nothing of the kind. The reason itself is never in the code, so I do not ask the code to prove it. Everything else is meat.
 
 `eslint-disable`, `@ts-ignore`, `@ts-expect-error`, `#pragma warning disable`, `// noqa`, and similar suppressions stink. Look up the rule. If it catches real bugs or protects correctness or safety, kill the suppression and mark the exact guilty symbol `MUST KILL`.
 
