@@ -37,10 +37,16 @@ def closed_port() -> int:
 
 
 def two_buckets(checked_at: datetime) -> list[dict]:
+    """The buckets of `buckets_read_at`, with the resets counted from the machine's clock."""
+    return buckets_read_at(from_now(timedelta(0)), checked_at)
+
+
+def buckets_read_at(now: datetime, checked_at: datetime) -> list[dict]:
     """The Antigravity provider T3 lists for an account whose Gemini Pro and Gemini Flash buckets each have a
-    five-hour and a weekly window, and whose Claude and GPT bucket has a monthly one."""
-    resets = from_now(timedelta(hours=2))
-    weekly = from_now(timedelta(days=3))
+    five-hour and a weekly window, and whose Claude and GPT bucket has a monthly one. The five-hour windows reset two
+    hours after now, and the weekly ones three days after."""
+    resets = now + timedelta(hours=2)
+    weekly = now + timedelta(days=3)
     return [t3_server.antigravity_with_usage(iso(checked_at), [
         t3_server.usage_window(f"{GEMINI}-5h", "session", 42, iso(resets), 300),
         t3_server.usage_window(f"{GEMINI}-weekly", "weekly", 18.5, iso(weekly), 10080),
@@ -194,35 +200,34 @@ class NoReadingTests(UsageCase):
 
 
 class StatusShowsTheReadingTests(UsageCase):
-    def status(self) -> str:
-        done = self.call({}, STATUS)
+    def status(self, now: datetime) -> str:
+        done = self.call({"JIDOKA_NOW": str(int(now.timestamp()))}, STATUS)
         self.assertEqual(0, done.returncode, done.stderr)
         return done.stdout
 
     def test_status_shows_the_five_hour_and_weekly_use_of_each_bucket(self):
-        with self.server(two_buckets(from_now(-2 * MINUTE))) as server:
-            self.schedule(server.port)
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        with self.server(buckets_read_at(now, now - 2 * MINUTE)) as server:
+            self.schedule(server.port, JIDOKA_NOW=str(int(now.timestamp())))
 
-        lines = self.status().splitlines()
+        lines = self.status(now).splitlines()
 
         [heading] = [line for line in lines if line.startswith("Antigravity usage")]
         self.assertIn("checked 2m ago", heading)
         [gemini] = [line for line in lines if line.strip().startswith(GEMINI)]
-        self.assertRegex(gemini, r"five-hour 42% used, resets in 1h5\dm; weekly 18\.5% used, resets in 71h5\dm")
+        self.assertIn("five-hour 42% used, resets in 2h00m; weekly 18.5% used, resets in 72h00m", gemini)
         [flash] = [line for line in lines if line.strip().startswith(FLASH)]
-        self.assertRegex(flash, r"five-hour 7% used, resets in 1h5\dm; weekly 3% used, resets in 71h5\dm")
+        self.assertIn("five-hour 7% used, resets in 2h00m; weekly 3% used, resets in 72h00m", flash)
 
     def test_status_shows_no_quota_when_the_reading_is_older_than_ten_minutes(self):
-        with self.server(two_buckets(from_now(-MINUTE))) as server:
-            self.schedule(server.port)
-        reading = json.loads(self.usage_file.read_text(encoding="utf-8"))
-        reading["checkedAt"] -= 11 * 60
-        self.usage_file.write_text(json.dumps(reading), encoding="utf-8")
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        with self.server(buckets_read_at(now, now - MINUTE)) as server:
+            self.schedule(server.port, JIDOKA_NOW=str(int(now.timestamp())))
 
-        self.assertNotIn("Antigravity usage", self.status())
+        self.assertNotIn("Antigravity usage", self.status(now + 10 * MINUTE))
 
     def test_status_shows_no_quota_when_the_scheduler_left_no_reading(self):
-        self.assertNotIn("Antigravity usage", self.status())
+        self.assertNotIn("Antigravity usage", self.status(datetime.now(timezone.utc)))
 
 
 if __name__ == "__main__":
