@@ -58,6 +58,11 @@ MERGE_MAIN_GRANT = [
 ]
 
 
+def calls_naming(listed: list, text: str) -> list[str]:
+    """The commands of the object entries that name the text, such as the calls to a script by its path."""
+    return [entry["command"] for entry in listed if isinstance(entry, dict) and text in entry["command"]]
+
+
 def without_searches(listed: list) -> list:
     """The list as printed, less the built-in searches every lap worker's list holds."""
     return [entry for entry in listed if entry not in SEARCHES]
@@ -183,7 +188,17 @@ class LapListsTests(test_scheduler.SchedulerCase):
         self.assertEqual(
             [*spelled("python3 ", "python ", path="tools/check.py"),
              *spelled("", "sh ", "bash ", path="tools/seed.sh")],
-            [entry for entry in printed if "tools/" in entry])
+            calls_naming(printed, "tools/"))
+
+    def test_a_call_to_a_script_the_epic_added_names_the_path_and_the_epic_branch_whose_copy_it_must_be(self):
+        lap = self.open_one_lap()
+        self.epic_adds_text(lap, "tools/seed.sh", "#!/bin/sh\n", executable=True)
+
+        printed = self.printed("lap", lap.worktree)
+
+        held = [entry["holding"] for entry in printed if isinstance(entry, dict) and "tools/seed.sh" in entry["command"]]
+        self.assertTrue(held)
+        self.assertEqual([{"branch": lap.epic_branch, "path": "tools/seed.sh"}] * len(held), held)
 
     def test_a_script_the_lap_added_itself_gets_no_entry(self):
         lap = self.open_one_lap()
@@ -191,7 +206,7 @@ class LapListsTests(test_scheduler.SchedulerCase):
 
         printed = self.printed("lap", lap.worktree)
 
-        self.assertEqual([], [entry for entry in printed if "tools/" in entry])
+        self.assertEqual([], calls_naming(printed, "tools/"))
 
     def test_a_file_the_epic_added_that_is_no_script_or_is_a_link_gets_no_entry(self):
         lap = self.open_one_lap()
@@ -200,22 +215,14 @@ class LapListsTests(test_scheduler.SchedulerCase):
 
         printed = self.printed("lap", lap.worktree)
 
-        self.assertEqual([], [entry for entry in printed if "notes.txt" in entry or "link.sh" in entry])
+        self.assertEqual([], calls_naming(printed, "notes.txt") + calls_naming(printed, "link.sh"))
 
-    def test_a_script_the_epic_added_that_the_lap_changed_gets_no_entry(self):
+    def test_a_script_the_epic_added_keeps_its_entries_whatever_the_worktree_holds_because_the_lap_mod_reads_the_file_at_each_call(
+            self):
         lap = self.open_one_lap()
         self.epic_adds_text(lap, "tools/seed.sh", "#!/bin/sh\n", executable=True)
-        self.epic_adds_text(lap, "tools/check.py", "print(1)\n", executable=False)
+        before = self.printed("lap", lap.worktree)
         (lap.worktree / "tools" / "seed.sh").write_text("#!/bin/sh\necho changed\n", encoding="utf-8")
-
-        printed = self.printed("lap", lap.worktree)
-
-        self.assertEqual([], [entry for entry in printed if "seed.sh" in entry])
-        self.assertIn("python3 tools/check.py", printed)
-
-    def test_a_script_the_epic_added_that_the_worktree_reaches_through_a_link_to_another_folder_gets_no_entry(self):
-        lap = self.open_one_lap()
-        self.epic_adds_text(lap, "tools/seed.sh", "#!/bin/sh\n", executable=True)
         outside = self.root / "outside-tools"
         shutil.copytree(lap.worktree / "tools", outside)
         self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
@@ -224,7 +231,8 @@ class LapListsTests(test_scheduler.SchedulerCase):
 
         printed = self.printed("lap", lap.worktree)
 
-        self.assertEqual([], [entry for entry in printed if "seed.sh" in entry])
+        self.assertTrue(calls_naming(printed, "seed.sh"))
+        self.assertEqual(before, printed)
 
     def test_a_script_the_epic_moved_from_another_path_is_no_added_script_and_gets_no_entry(self):
         lap = self.open_one_lap()
@@ -244,7 +252,7 @@ class LapListsTests(test_scheduler.SchedulerCase):
 
         printed = self.printed("lap", lap.worktree)
 
-        self.assertEqual([], [entry for entry in printed if "new.sh" in entry])
+        self.assertEqual([], calls_naming(printed, "new.sh"))
 
     def test_a_script_the_epic_added_stays_on_the_list_beside_the_epics_commands(self):
         lap = self.open_one_lap()
@@ -254,7 +262,7 @@ class LapListsTests(test_scheduler.SchedulerCase):
         printed = self.printed("lap", lap.worktree)
 
         self.assertIn("make lint", printed)
-        self.assertIn("sh seed.sh", printed)
+        self.assertIn("sh seed.sh", calls_naming(printed, "seed.sh"))
 
     def test_a_lap_list_without_repo_settings_keeps_the_epics_commands(self):
         lap = self.open_one_lap()

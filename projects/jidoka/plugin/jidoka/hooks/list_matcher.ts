@@ -1,4 +1,4 @@
-import type { Grant, ListEntry } from '../types/index'
+import type { Grant, Holding, ListEntry } from '../types/index'
 import { simpleCommands } from './shell_words.js'
 
 /**
@@ -43,14 +43,29 @@ function textsOf(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
 }
 
-/** The entry `item` holds, or undefined when it holds text or an object of no shape the lists know. */
+/** The holding `value` names, or undefined when it is no path with an epic branch. */
+function holdingOf(value: unknown): Holding | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const { branch, path } = value as Record<string, unknown>
+  return typeof branch === 'string' && branch !== '' && typeof path === 'string' && path !== ''
+    ? { branch, path }
+    : undefined
+}
+
+/**
+ * The entry `item` holds, or undefined when it holds text or an object of no
+ * shape the lists know. An entry that names a holding of a shape the lists do
+ * not know is left out, because it would otherwise hold with no file behind it.
+ */
 function grantOf(item: unknown): Grant | undefined {
   if (typeof item !== 'object' || item === null) return undefined
-  const { command, then, refusing } = item as Record<string, unknown>
+  const { command, then, refusing, holding } = item as Record<string, unknown>
   if (typeof command !== 'string') return undefined
-  if (then === 'nothing' || then === 'paths') return { command, then }
+  const held = holding === undefined ? {} : { holding: holdingOf(holding) }
+  if ('holding' in held && held.holding === undefined) return undefined
+  if (then === 'nothing' || then === 'paths') return { command, then, ...held }
   if (then === 'words' && Array.isArray(refusing) && textsOf(refusing).length === refusing.length) {
-    return { command, then, refusing: textsOf(refusing) }
+    return { command, then, refusing: textsOf(refusing), ...held }
   }
   return undefined
 }

@@ -876,7 +876,9 @@ The file in the jidoka home, keyed by a lap worktree's path, that tells the
 profile guard the worktree is a lap. It names the kind of worker, the lap's
 stage, the lists `lap_lists.py` prints for that worker and the acceptance
 folders `lap_protected.py` prints, or null when they could not be read, so
-the guard never runs either script on a call.
+the guard never runs either script on a call. Its lists leave out the calls
+to a script the epic added, which hold only while a file is the epic
+branch's copy, because the guard reads no file at a call.
 _Avoid_: Lap record, guard config
 
 **Stage thread**:
@@ -942,8 +944,13 @@ takes `-O`, alone or in a bundle. The repo's list
 is the repo settings' worker commands and each app's test command. A lap
 worker may also run a script that the epic branch added since main, by its
 path in the worktree, directly when the file is executable and through the
-interpreter its extension names; a script the lap itself added, or one
-outside the worktree, is judged by the lists alone. A lap
+interpreter its extension names, and only while the worktree's copy is still
+the epic branch's copy at the moment of the call, compared byte for byte with
+no filter applied, and only in a call that moves or deletes no path, so a
+script the worker has edited, or that the epic branch has since changed, is
+judged by the lists alone; a script the lap itself added, or one outside the
+worktree, is judged by the lists alone. These calls are held only by the lap
+mod, which asks git at each call; the guard record leaves them out. A lap
 worker may run a listed command behind plain assignments of variables that the
 repo settings' `slot_use` names, by the rule the app process script applies to
 `--env`, so never one that changes how a program is found or loaded. A delete

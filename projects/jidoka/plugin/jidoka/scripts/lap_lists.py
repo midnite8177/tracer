@@ -12,11 +12,16 @@ JSON list. The kind is the lap mod's kind of worker:
          additions from <jidoka-home>/built_in_commands.json, then the
          `extra_commands` of the epic that holds the task, then a call to
          each script the epic branch added since main, not one it moved
-         from another path, and the worktree holds as the epic branch does,
-         byte for byte and really inside the worktree, by its path, `./`
-         path or absolute path: the file itself when it is executable, and
-         through `sh` and `bash` for `.sh`, `bash` for `.bash`, `python3`
-         and `python` for `.py`. A pass's test
+         from another path, by its path, `./` path or absolute path: the file
+         itself when it is executable, and through `sh` and `bash` for `.sh`,
+         `bash` for `.bash`, `python3` and `python` for `.py`. Each such call
+         is an object entry with `holding`, `{"branch", "path"}`: the lap mod
+         allows it only while the worktree's file at that path is a regular
+         file inside the worktree whose bytes, hashed with no filter, are the
+         blob the epic branch holds at that path at that moment, which it asks
+         of git at every call. Only this printed list holds them: the guard
+         record's list leaves them out, because the profile guard reads no
+         file at a call. A pass's test
          cleanup, tidy, review or fix worker runs in a folder under the
          main checkout's .worktrees named for its stage and its epic. There
          the epic is the one the folder names, and there is no merge grant;
@@ -70,7 +75,7 @@ import json
 import shlex
 import sys
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Callable, TypedDict, TypeVar
 
 import cleanup
@@ -112,6 +117,19 @@ class Grant(TypedDict):
 class RefusingGrant(Grant):
     """A `words` entry, which refuses the options in `refusing`: a long option and its abbreviations, a short option alone or in a bundle."""
     refusing: list[str]
+
+
+class Holding(TypedDict):
+    """A file of the worktree, by its path, and the epic branch whose copy of it the worktree's must be."""
+    branch: str
+    path: str
+
+
+class HeldGrant(RefusingGrant):
+    """A `words` entry that holds only while the worktree's file at `holding.path` is the copy `holding.branch` holds
+    now. The list is printed when the lap starts, and a worker can edit the file, or the epic branch can change it,
+    afterwards, so the lap mod asks again at each call."""
+    holding: Holding
 
 
 def test_commands(settings: settings_reader.Settings) -> list[str]:
@@ -172,7 +190,7 @@ class EpicPart:
     that run a script the epic branch added."""
     granted: list[Grant]
     extra: list[str]
-    scripts: list[str]
+    scripts: list[HeldGrant]
 
 
 NO_EPIC_PART = EpicPart(granted=[], extra=[], scripts=[])
@@ -195,41 +213,29 @@ def added_files(epic_branch: str, main_tree: Path) -> list[tuple[str, str]]:
     return sorted((path, meta.split()[1]) for meta, path in zip(printed[0::2], printed[1::2]) if meta.startswith(":"))
 
 
-def holds_the_epic_blob(epic_branch: str, path: str, worktree: Path, main_tree: Path) -> bool:
-    """True when the worktree's file at the path is the file the epic branch holds there, byte for byte, so a call that
-    runs it runs what the epic added and not what a lap worker wrote in its place."""
-    on_the_branch = run(["git", "rev-parse", "--verify", f"refs/heads/{epic_branch}:{path}"], main_tree, None).strip()
-    in_the_worktree = run(["git", "hash-object", "--", path], worktree, None).strip()
-    return on_the_branch == in_the_worktree
-
-
 def script_calls(path: str, mode: str, worktree: Path) -> list[str]:
     """The calls that run one added file by its path in the worktree, spelled from the worktree, with `./` and by the
     worktree's absolute path: the file itself when it is executable, and through each interpreter its extension names.
-    A link, a file the worktree does not hold as a regular file, a file whose real path leaves the worktree, as it
-    does through a link in one of its folders, and a path that starts with `-` give none."""
-    file = worktree / path
-    if mode == LINK_MODE or path.startswith("-") or file.is_symlink() or not file.is_file():
+    A link and a path that starts with `-` give none. Whether the worktree's file is a regular file inside the
+    worktree and the epic branch's copy is the lap mod's to ask at each call."""
+    if mode == LINK_MODE or path.startswith("-"):
         return []
-    if not file.resolve().is_relative_to(worktree.resolve()):
-        return []
-    programs = ([""] if mode == EXECUTABLE_MODE else []) + [f"{name} " for name in INTERPRETERS.get(file.suffix, [])]
+    programs = ([""] if mode == EXECUTABLE_MODE else []) + [
+        f"{name} " for name in INTERPRETERS.get(PurePosixPath(path).suffix, [])]
     folders = dict.fromkeys([worktree, worktree.resolve()])
     spellings = [path, f"./{path}", *(f"{folder}/{path}" for folder in folders)]
     return [f"{program}{shlex.quote(spelling)}" for program in programs for spelling in spellings]
 
 
-def epic_scripts(epic_branch: str, worktree: Path, main_tree: Path) -> list[str]:
-    """The calls that run a script the epic branch added, by its path in the worktree; none when the epic has no branch.
-    A script the worktree holds changed from the epic branch's copy gets none."""
+def epic_scripts(epic_branch: str, worktree: Path, main_tree: Path) -> list[HeldGrant]:
+    """The calls that run a script the epic branch added, by its path in the worktree, each held to the epic branch's
+    copy of the file; none when the epic has no branch. The lap mod reads the file again at each call, so a script the
+    worker has changed, or the epic branch has, is judged there."""
     if not epic_branch:
         return []
-    calls: list[str] = []
-    for path, mode in added_files(epic_branch, main_tree):
-        spelled = script_calls(path, mode, worktree)
-        if spelled and holds_the_epic_blob(epic_branch, path, worktree, main_tree):
-            calls.extend(spelled)
-    return calls
+    return [HeldGrant(command=call, then="words", refusing=[], holding=Holding(branch=epic_branch, path=path))
+            for path, mode in added_files(epic_branch, main_tree)
+            for call in script_calls(path, mode, worktree)]
 
 
 def epic_named_by(worktree: Path, main_tree: Path, prefixes: list[str]) -> str:
@@ -280,11 +286,26 @@ def pass_looks(worktree: Path, main_tree: Path) -> list[Grant]:
     return looks() if pass_epic(worktree, main_tree) else []
 
 
-def lap_list(worktree: Path, home: Path, main_tree: Path) -> list[str | Grant]:
+def listed_and_held(worktree: Path, home: Path, main_tree: Path) -> tuple[list[str | Grant], list[HeldGrant]]:
+    """The lap worker's list, and apart from it the calls that hold only while a file is the epic branch's copy."""
     repo = part_or("the repo settings' commands", [], lambda: repo_part(home, main_tree))
     built_in = part_or("the built-in list", [], lambda: settings_reader.built_in_commands(home))
     epic = part_or("the epic's commands", NO_EPIC_PART, lambda: epic_part(worktree, main_tree))
-    return [*repo, *pass_looks(worktree, main_tree), *epic.granted, *searches(), *built_in, *epic.extra, *epic.scripts]
+    listed = [*repo, *pass_looks(worktree, main_tree), *epic.granted, *searches(), *built_in, *epic.extra]
+    return listed, epic.scripts
+
+
+def lap_list(worktree: Path, home: Path, main_tree: Path) -> list[str | Grant]:
+    """The lap worker's list for a guard that reads no file at a call, which is the profile guard's record: the calls to
+    the scripts the epic added are left out, because only a guard that asks git about the file at each call can hold
+    them."""
+    return listed_and_held(worktree, home, main_tree)[0]
+
+
+def printed_lap_list(worktree: Path, home: Path, main_tree: Path) -> list[str | Grant]:
+    """The list the lap mod holds a lap worker to: `lap_list`, then the held calls to the scripts the epic added."""
+    listed, held = listed_and_held(worktree, home, main_tree)
+    return [*listed, *held]
 
 
 def check_scripts() -> list[str]:
@@ -308,7 +329,7 @@ def main(argv: list[str]) -> int:
         main_tree = settings_reader.main_worktree(Path.cwd(), COMMAND_TIMEOUT_SECONDS)
         home = settings_reader.jidoka_home(args.jidoka_home)
         if args.kind == LAP:
-            printed = lap_list(Path.cwd(), home, main_tree)
+            printed = printed_lap_list(Path.cwd(), home, main_tree)
         else:
             printed = check_list(settings_reader.read_settings(home, main_tree))
     except PART_ERRORS as error:

@@ -73,6 +73,10 @@ type World = {
    * as JSON; undefined when the script cannot print.
    */
   slotVariables: unknown
+  /** What `git hash-object` prints in the worktree for each path, the blob id of the worktree's file; a path that is not here has no file. */
+  blobs: Record<string, string>
+  /** What `git rev-parse` prints in the worktree for the epic branch's copy of each path; a path that is not here is not on the branch. */
+  epicBlobs: Record<string, string>
   spawn: () => Promise<{ model: string; agentId: string } | { deny: string }>
 }
 
@@ -147,6 +151,16 @@ function engineWith(on: On,commands: unknown[] | undefined, world: World): Launc
     if (script === `${root}/scripts/repo_settings.py` && kind === 'home') {
       const home = homeThatTheScriptPrints()
       return { value: { ...RAN, exitCode: home === undefined ? 1 : 0, stdout: home ?? '' } }
+    }
+    if (shell === 'git' && launcher === 'hash-object' && e.init?.cwd === WORKTREE) {
+      const unfiltered = e.argv[2] === '--no-filters' && e.argv[3] === '--'
+      const blob = unfiltered ? world.blobs[e.argv[4] ?? ''] : undefined
+      return { value: { ...RAN, exitCode: blob === undefined ? 128 : 0, stdout: blob === undefined ? '' : `${blob}\n` } }
+    }
+    if (shell === 'git' && launcher === 'rev-parse' && e.init?.cwd === WORKTREE) {
+      const [branch = '', path = ''] = (e.argv[3] ?? '').replace('refs/heads/', '').split(/:(.*)/s)
+      const blob = branch === EPIC_BRANCH ? world.epicBlobs[path] : undefined
+      return { value: { ...RAN, exitCode: blob === undefined ? 128 : 0, stdout: blob === undefined ? '' : `${blob}\n` } }
     }
     const isLapLists =
       shell === 'sh' &&
@@ -437,6 +451,95 @@ test('a command on the repo\'s list or an app\'s test command is allowed with an
 })
 
 const EPIC_BRANCH = 'epic/take-card-payments'
+const SEED_BLOB = 'a'.repeat(40)
+const SEED_HOLDING = { branch: EPIC_BRANCH, path: 'tools/seed.sh' }
+const EPIC_SCRIPT = [
+  { command: 'sh tools/seed.sh', then: 'words', refusing: [], holding: SEED_HOLDING },
+  { command: `sh ${WORKTREE}/tools/seed.sh`, then: 'words', refusing: [], holding: SEED_HOLDING },
+]
+
+/** The epic branch's copies when it holds the seed script as the lap started; a test may change the object later. */
+function seedOnTheBranch(): World['epicBlobs'] {
+  return { 'tools/seed.sh': SEED_BLOB }
+}
+
+/** Starts a lap whose worktree holds `blobs` and whose epic branch holds `epicBlobs`, which a test may change later. */
+async function startWithEpicScript(
+  $: Engine,
+  on: On,
+  blobs: World['blobs'],
+  epicBlobs: World['epicBlobs'],
+): Promise<void> {
+  engineWith(on, [...LAP_LIST, ...EPIC_SCRIPT], {
+    ...NOTHING,
+    blobs,
+    epicBlobs,
+    spawn: () => Promise.resolve({ model: 'sonnet', agentId: 'a1' }),
+  })
+  await startLap($, WORKTREE)
+}
+
+test('a lap worker may run a script the epic added while its worktree copy is the epic branch copy', async ($, on) => {
+  await startWithEpicScript($, on, { 'tools/seed.sh': SEED_BLOB }, seedOnTheBranch())
+
+  expect(await bash($, 'sh tools/seed.sh --fast')).toBe('allow')
+  expect(await bash($, `sh ${WORKTREE}/tools/seed.sh`)).toBe('allow')
+})
+
+test('a lap worker that runs an epic-added script it has deleted is denied', async ($, on) => {
+  await startWithEpicScript($, on, {}, seedOnTheBranch())
+
+  expect(await bash($, 'sh tools/seed.sh')).toBe('deny')
+})
+
+test('a lap worker that edits an epic-added script after running it is denied the next run', async ($, on) => {
+  const blobs: World['blobs'] = { 'tools/seed.sh': SEED_BLOB }
+  await startWithEpicScript($, on, blobs, seedOnTheBranch())
+  expect(await bash($, 'sh tools/seed.sh')).toBe('allow')
+
+  blobs['tools/seed.sh'] = 'c'.repeat(40)
+
+  expect(await bash($, 'sh tools/seed.sh')).toBe('deny')
+})
+
+test('a lap worker that runs an epic-added script the epic branch has since changed is denied', async ($, on) => {
+  const epicBlobs = seedOnTheBranch()
+  await startWithEpicScript($, on, { 'tools/seed.sh': SEED_BLOB }, epicBlobs)
+  expect(await bash($, 'sh tools/seed.sh')).toBe('allow')
+
+  epicBlobs['tools/seed.sh'] = 'd'.repeat(40)
+
+  expect(await bash($, 'sh tools/seed.sh')).toBe('deny')
+})
+
+test('a lap worker that runs an epic-added script the epic branch has since dropped is denied', async ($, on) => {
+  const epicBlobs = seedOnTheBranch()
+  await startWithEpicScript($, on, { 'tools/seed.sh': SEED_BLOB }, epicBlobs)
+
+  delete epicBlobs['tools/seed.sh']
+
+  expect(await bash($, 'sh tools/seed.sh')).toBe('deny')
+})
+
+test('a lap worker that moves a file over an epic-added script and runs it in the same call is denied', async ($, on) => {
+  await startWithEpicScript($, on, { 'tools/seed.sh': SEED_BLOB }, seedOnTheBranch())
+
+  expect(await bash($, 'mv evil.sh tools/seed.sh && sh tools/seed.sh')).toBe('deny')
+  expect(await bash($, 'rm tools/seed.sh && sh tools/seed.sh')).toBe('deny')
+})
+
+test('an epic-added script that the worktree reaches through a link is denied', async ($, on) => {
+  engineWith(on, [...LAP_LIST, ...EPIC_SCRIPT], {
+    ...NOTHING,
+    blobs: { 'tools/seed.sh': SEED_BLOB },
+    epicBlobs: seedOnTheBranch(),
+    places: { [`${WORKTREE}/tools`]: '/elsewhere/tools' },
+    spawn: () => Promise.resolve({ model: 'sonnet', agentId: 'a1' }),
+  })
+  await startLap($, WORKTREE)
+
+  expect(await bash($, 'sh tools/seed.sh')).toBe('deny')
+})
 
 const MERGE_GRANT = [
   { command: `git rebase ${EPIC_BRANCH}`, then: 'nothing' },
@@ -1263,7 +1366,9 @@ test('a lap record of another shape denies the worker\'s calls instead of leavin
   expect(hostVerdict).toEqual(HOST_VERDICT)
 })
 
-const NOTHING: Pick<World, 'spelling' | 'places' | 'failures' | 'caseSensitive' | 'barred' | 'slotVariables'> = {
+const NOTHING: Pick<World, 'spelling' | 'places' | 'failures' | 'caseSensitive' | 'barred' | 'slotVariables' | 'blobs' | 'epicBlobs'> = {
+  blobs: {},
+  epicBlobs: {},
   spelling: AS_POSIX,
   places: {},
   failures: {},

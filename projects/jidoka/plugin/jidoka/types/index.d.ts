@@ -5,9 +5,20 @@
  * `git rebase` would also allow `--exec`, and so does `git grep`, which would
  * also allow `-O`.
  */
-export type Grant =
+export type Grant = (
   | { command: string; then: 'nothing' | 'paths' }
   | { command: string; then: 'words'; refusing: string[] }
+) & { holding?: Holding }
+
+/**
+ * A file of the lap's worktree, by its path from the worktree, and the epic
+ * branch whose copy of it the worktree's must be. An entry that carries one
+ * holds only while the worktree's file, hashed with no filter, is the blob the
+ * branch holds at that path at that moment, because the list is read when the
+ * lap starts and the worker can edit the file, or the branch can change it,
+ * after that.
+ */
+export type Holding = { branch: string; path: string }
 
 /** A command a lap worker may run: text allows the command's words with any words after them. */
 export type ListEntry = string | Grant

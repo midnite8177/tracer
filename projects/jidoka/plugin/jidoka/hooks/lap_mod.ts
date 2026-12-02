@@ -1,5 +1,5 @@
 import type { EngineInterface, Register } from 'claude-code'
-import type { LapWorker, ListEntry } from '../types/index'
+import type { Holding, LapWorker, ListEntry } from '../types/index'
 import { changesFolder, deletedPaths, isDelete, placedPaths } from './delete_paths.js'
 import type { Placed } from './delete_paths.js'
 import { areListed, entriesOf, splitIntoSimpleCommands } from './list_matcher.js'
@@ -93,6 +93,29 @@ async function barredFor($: EngineInterface, kind: LapWorker['kind'], worktree: 
   const listed = jsonIn(shown.stdout)
   if (!Array.isArray(listed) || !listed.every((folder): folder is string => typeof folder === 'string')) return null
   return listed
+}
+
+/**
+ * True when the worktree's file at the holding's path is a regular file that
+ * really lies inside the worktree and whose bytes, hashed with no filter as the
+ * interpreter reads them, are the blob the holding's epic branch holds at that
+ * path now, so a call that runs it runs what the epic branch holds and not what
+ * the worker wrote in its place. A file that is missing, a link, one git cannot
+ * hash, or one the branch no longer holds is not held.
+ */
+async function holdsTheEpicCopy($: EngineInterface, worktree: string, { branch, path }: Holding): Promise<boolean> {
+  const file = `${worktree.replace(/[\\/]+$/, '')}/${path}`
+  try {
+    const stat = await $.fs.stat(file)
+    if (stat.kind !== 'file' || stat.isLink || !(await isReallyInside($, file, worktree))) return false
+    const epic = await $.process.run(['git', 'rev-parse', '--verify', `refs/heads/${branch}:${path}`], { cwd: worktree })
+    const epicBlob = epic.stdout.trim()
+    if (epic.exitCode !== 0 || epicBlob === '') return false
+    const hashed = await $.process.run(['git', 'hash-object', '--no-filters', '--', path], { cwd: worktree })
+    return hashed.exitCode === 0 && hashed.stdout.trim() === epicBlob
+  } catch {
+    return false
+  }
 }
 
 export { jidokaScriptsIn }
@@ -201,6 +224,38 @@ type Refusal = 'off-lists' | 'outside-worktree' | 'unreadable-delete' | 'placed-
 type PathProbes = {
   landsInside: (path: string) => Promise<boolean>
   landsBeneath: (path: string, folder: string) => Promise<boolean>
+  holds: (holding: Holding) => Promise<boolean>
+}
+
+/**
+ * The worker's list as it stands for `command`: an entry that holds a file
+ * stays only while the worktree's file is still the epic branch's copy, which
+ * is asked of git for each file `command` names. A script is listed when the
+ * lap starts, and the worker can edit it before it runs it. When `command` also
+ * moves or deletes paths, the file it names may be put in place before the
+ * script runs, so no entry that holds a file it names stands.
+ */
+async function standingCommands(
+  lap: LapWorker,
+  command: string,
+  changesPaths: boolean,
+  probes: PathProbes,
+): Promise<ListEntry[]> {
+  const asked = new Map<string, boolean>()
+  const standing: ListEntry[] = []
+  for (const entry of lap.commands) {
+    const holding = typeof entry === 'string' ? undefined : entry.holding
+    if (holding === undefined) {
+      standing.push(entry)
+      continue
+    }
+    if (changesPaths || !command.includes(holding.path)) continue
+    const key = `${holding.branch} ${holding.path}`
+    const holds = asked.get(key) ?? (await probes.holds(holding))
+    asked.set(key, holds)
+    if (holds) standing.push(entry)
+  }
+  return standing
 }
 
 /** Why a lap worker may not change `path`: it is inside an acceptance folder the lap may not write in, or those folders are unread. */
@@ -337,13 +392,21 @@ async function refusalOf(lap: LapWorker, command: string, probes: PathProbes): P
           : undefined
     if (refusal !== undefined) return refusal
   }
-  return unlistedRefusal(lap, others)
+  const changesPaths = parts.some(part => {
+    const words = commandBehindAssignments(part)
+    return isDelete(words) || placedPaths(words) !== undefined
+  })
+  return unlistedRefusal(lap, others, await standingCommands(lap, command, changesPaths, probes))
 }
 
-/** Why the worker's list refuses a command of `others`, none of which reads paths; undefined when each is on a list. */
-function unlistedRefusal(lap: LapWorker, others: readonly ReadCommand[]): 'off-lists' | 'unreadable-delete' | undefined {
+/** Why the worker's `commands` refuse a command of `others`, none of which reads paths; undefined when each is on a list. */
+function unlistedRefusal(
+  lap: LapWorker,
+  others: readonly ReadCommand[],
+  commands: readonly ListEntry[],
+): 'off-lists' | 'unreadable-delete' | undefined {
   const isOnAList = (words: readonly string[]): boolean =>
-    areListed([withoutOwnWorktree(words, lap.worktree)], lap.commands)
+    areListed([withoutOwnWorktree(words, lap.worktree)], commands)
   const unlisted = others.find(
     part => !isOnAList(part.words) && !behindSlotVariables(part, lap.slotVariables).some(isOnAList),
   )
@@ -515,6 +578,7 @@ export const register: Register = on => {
     const verdict = await workerVerdict(lap, call, $.plugin.root, {
       landsInside: path => isReallyInside($, path, lap.worktree),
       landsBeneath: (path, folder) => isReallyBeneath($, path, folder, lap.worktree),
+      holds: holding => holdsTheEpicCopy($, lap.worktree, holding),
     })
     return verdict ?? next(e)
   }).catch(($, e, next) =>
