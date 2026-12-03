@@ -29,7 +29,9 @@ that holds `deleted` is the exception: it goes to the fix worker whatever its si
 A small or medium finding of high or medium confidence goes to the one fix worker, as the `fix` action, kept in
 `review.fixes` until the fix settles. A large finding becomes an open task outside the epic, linked discovered-from
 to it, for a bench or a later epic, filed when the review settles with the lane's Demo and Seams in its description and
-the file and line in a `found at:` comment; the epic keeps only the tasks it was planned with. A large finding of the
+the file and line in a `found at:` comment; the epic keeps only the tasks it was planned with. The task takes the
+finding's title as it is, so `settle` refuses a report whose large finding has a title over the title limit or one
+that names the finding's file. A large finding of the
 Design lane goes to design_findings, so it is a design finding that keeps no demo or seams, and a later epic that meets
 the same problem adds a sighting to it. The settled review records the head it covered as `review.head` and
 counts its pass through pass_ledger.py.
@@ -56,10 +58,10 @@ import pass_support
 from commands import (FACTORY_ACTOR, SCRATCH_FOLDER, capture, env_as_factory, metadata_of, read_bead, run,
                       set_metadata, unset_metadata)
 from epic_branch import required_head
-from epic_task import FoundWork, file_found_outside
+from epic_task import FoundWork, file_found_outside, paths_in
 from pass_support import (MAIN_BRANCH, Committed, Narrowed, PassError, Stage, StageToRun, accepts_any_change, epic_files,
                           every_file, keep_every_file, worktree_at)
-from report_text import ReportError, listed_report, located_texts, optional_text, place_of, shortened_title
+from report_text import TITLE_LIMIT, ReportError, listed_report, located_texts, optional_text, place_of
 from settings_reader import Settings
 from worktrees import remove_worktree, stage_worktree
 
@@ -127,6 +129,11 @@ class Finding:
     @property
     def is_fixable(self) -> bool:
         return self.is_restoration or (not self.is_unsure and self.size != LARGE)
+
+    @property
+    def is_filed_as_a_task(self) -> bool:
+        """A large finding of a lane other than Design becomes a task outside the epic under the finding's title."""
+        return self.is_large and self.lane != DESIGN
 
     @property
     def is_large(self) -> bool:
@@ -214,9 +221,25 @@ def finding_of(lane: str, value: object, where: str) -> Finding:
     confidence = value.get("confidence")
     if confidence not in CONFIDENCES:
         raise ReviewError(f"the confidence of {where} must be one of {', '.join(CONFIDENCES)}, not {confidence!r}")
-    return Finding(lane, texts.get("file"), line, texts["title"], texts["note"], size, confidence,
-                   deleted_text(value.get("deleted"), where), optional_text(value.get("demo")),
-                   optional_text(value.get("seams")))
+    found = Finding(lane, texts.get("file"), line, texts["title"], texts["note"], size, confidence,
+                    deleted_text(value.get("deleted"), where), optional_text(value.get("demo")),
+                    optional_text(value.get("seams")))
+    if found.is_filed_as_a_task:
+        refuse_a_title_that_cannot_head_a_task(found, where)
+    return found
+
+
+def refuse_a_title_that_cannot_head_a_task(found: Finding, where: str) -> None:
+    """A large finding is filed under its title as it is, and a task's title becomes a commit message when an epic lands
+    one commit for each task, so the title must be whole and name no file."""
+    if len(found.title) > TITLE_LIMIT:
+        raise ReviewError(f"the title of {where} is {len(found.title)} characters, and a large finding is filed as a "
+                          f"task under its title, so it must be a whole sentence of at most {TITLE_LIMIT} characters")
+    named = [] if found.file is None else [path for path in paths_in(found.place) if path in found.title]
+    if named:
+        raise ReviewError(f"the title of {where} names the file {named[0]}, and a large finding is filed as a task "
+                          "under its title, so it must name no file; the file and line belong in the finding's "
+                          "own fields")
 
 
 def deleted_text(value: object, where: str) -> str | None:
@@ -343,19 +366,13 @@ def fix_to_run(epic: str, shown: dict, branch: str, settings: Settings, home: Pa
     return owed
 
 
-def task_title(finding: Finding) -> str:
-    if finding.file is None:
-        return shortened_title(finding.title)
-    return design_findings.Problem(finding.file, finding.line, finding.title, finding.note).bead_title
-
-
 def found_work(epic: str, finding: Finding) -> FoundWork:
     """The finding in the lane's own words: the Demo and Seams its report gave, and its place, which goes to a
     comment because the description names no file."""
     what = (f"The {finding.lane} lane of the review of the epic {epic} found this and sized it large, with "
             f"{finding.confidence} confidence, so it was filed outside the epic:\n\n{finding.title}: {finding.note}")
     place = None if finding.file is None else finding.place
-    return FoundWork(task_title(finding), what, finding.demo, finding.seams, place)
+    return FoundWork(finding.title, what, finding.demo, finding.seams, place)
 
 
 def file_large(epic: str, large: list[Finding], main_tree: Path) -> list[str]:

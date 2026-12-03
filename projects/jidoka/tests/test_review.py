@@ -393,6 +393,39 @@ class LargeFindingTests(ReviewCase):
         self.assertNotIn(BUILT_FILE, description)
         self.assertIn("Move the rounding rule out of the file the found-at comment names", description)
 
+    def test_a_large_finding_is_filed_under_its_own_title_with_no_file_path(self):
+        task = self.large_with(title="Allow a till to start on another bucket")
+
+        self.assertEqual("Allow a till to start on another bucket", self.shown(task)["title"])
+
+    def test_a_large_finding_whose_title_is_longer_than_the_title_limit_is_refused_and_nothing_is_filed(self):
+        epic, printed = self.finish_epic_at_the_review()
+        long_title = "Allow a till to start on another bucket when the first bucket is full and no one is waiting"
+        self.write_lanes(printed, {"spec": [{**self.LARGE["spec"][0], "title": long_title}]})
+
+        done = self.report_review(epic)
+
+        self.assertEqual(1, done.returncode)
+        self.assertIn("finding 1 of the spec lane's report", done.stderr)
+        self.assertIn("80", done.stderr)
+
+    def test_a_large_finding_whose_title_names_its_file_is_refused(self):
+        epic, printed = self.finish_epic_at_the_review()
+        self.write_lanes(printed, {"spec": [{**self.LARGE["spec"][0], "title": f"Split the module in {BUILT_FILE}"}]})
+
+        done = self.report_review(epic)
+
+        self.assertEqual(1, done.returncode)
+        self.assertIn(BUILT_FILE, done.stderr)
+
+    def test_a_small_finding_with_a_long_title_that_names_its_file_is_not_refused(self):
+        epic, printed = self.finish_epic_at_the_review()
+        title = f"Echo in {BUILT_FILE} that repeats the line above it, which is a long way past the title limit"
+
+        moved = self.reviewed(printed, {"comments": [finding(title, "small", "high")]})
+
+        self.assertEqual([title], [each["title"] for each in self.fix_action_of(moved)["findings"]])
+
     def test_a_large_finding_that_names_no_file_gets_no_found_at_comment(self):
         task = self.large_with(file="")
 

@@ -5,24 +5,46 @@ after them (the test cleanup, the tidy, the fix worker). Each task's commit is f
 wrote in the task's close reason. Each path the epic changed belongs to the last task commit that touched it; a path
 no task commit touched belongs to the last task commit. A commit on main carries its task's message and holds each
 path it owns as the epic's final tree has it, and each path another task commit owns later as that task commit left
-it, so the last commit's tree is the tree the epic branch merged onto main would have.
+it, so the last commit's tree is the tree the epic branch merged onto main would have. A task commit whose subject ends
+in an ellipsis is refused with the task's id, since that is how a title cut to length ends.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from commands import MAIN_REF, capture, run
 from epic_reader import child_ids, shown_beads
 from settings_reader import Settings
 
+ELLIPSIS = "..."
 
-def merged_task_commits(epic: str, branch: str, main_tree: Path) -> list[str]:
+
+@dataclass(frozen=True)
+class TaskCommit:
+    """A commit of one task on the epic branch: its sha, the id of the task that recorded it and its message."""
+    sha: str
+    task: str
+    message: str
+
+
+def merged_task_commits(epic: str, branch: str, main_tree: Path) -> list[TaskCommit]:
     """The task commits the epic branch holds that main lacks, oldest first."""
-    recorded = {str(child.get("close_reason") or "").partition(":")[0].strip()
+    recorded = {str(child.get("close_reason") or "").partition(":")[0].strip(): str(child.get("id"))
                 for child in shown_beads(child_ids(epic, main_tree), main_tree)}
     listed = run(["git", "log", "--no-merges", "--topo-order", "--reverse", "--format=%H",
                   f"{MAIN_REF}..refs/heads/{branch}"], main_tree, None).split()
-    return [commit for commit in listed if commit in recorded]
+    return [TaskCommit(commit, recorded[commit], run(["git", "log", "-1", "--format=%B", commit], main_tree, None))
+            for commit in listed if commit in recorded]
+
+
+def refuse_a_cut_off_subject(message: str, task: str, error: type[Exception]) -> None:
+    """Refuses a message whose subject ends in an ellipsis, which is how a title cut to length ends, and names the task
+    whose commit holds it."""
+    subject = message.strip().splitlines()[0] if message.strip() else ""
+    if subject.endswith(ELLIPSIS):
+        raise error(f"the commit of task {task} has the subject {subject!r}, which ends cut off, so nothing landed. "
+                    f"Reword that commit on the epic branch, or give {task} a whole title, and run the gate again")
 
 
 def paths_between(old: str, new: str, worktree: Path) -> list[str]:
@@ -67,14 +89,17 @@ def commit_per_task(epic: str, branch: str, worktree: Path, main_tree: Path, set
     """Commits the epic once for each task in the worktree, which is at main's head with the epic branch squashed into
     its index; returns the last commit, whose tree is the squashed tree. Each message keeps its attribution trailers
     only when the settings say so."""
-    commits = merged_task_commits(epic, branch, main_tree)
-    if not commits:
+    owed = merged_task_commits(epic, branch, main_tree)
+    if not owed:
         raise error(f"{branch} holds no commit of a task that main lacks, so there is no commit to land for a task")
+    commits = [each.sha for each in owed]
+    for each in owed:
+        refuse_a_cut_off_subject(each.message, each.task, error)
     final = run(["git", "write-tree"], worktree, None).strip()
     run(["git", "reset", "-q", "--hard"], worktree, None)
     touched = [paths_between(f"{commit}^", commit, worktree) for commit in commits]
     owners = owners_of(touched, paths_between("HEAD", final, worktree))
-    for index, commit in enumerate(commits):
+    for index, (commit, task_commit) in enumerate(zip(commits, owed)):
         sources: dict[str, list[str]] = {}
         for path in touched[index]:
             sources.setdefault(final if owners[path] == index else commit, []).append(path)
@@ -84,8 +109,7 @@ def commit_per_task(epic: str, branch: str, worktree: Path, main_tree: Path, set
             take_paths(source, paths, worktree)
         if capture(["git", "diff", "--cached", "--quiet"], worktree, None).returncode == 0:
             continue
-        message = run(["git", "log", "-1", "--format=%B", commit], worktree, None)
-        commit_landing(worktree, message.rstrip(), settings)
+        commit_landing(worktree, task_commit.message.rstrip(), settings)
     if run(["git", "rev-parse", "HEAD^{tree}"], worktree, None).strip() != final:
         raise error(f"the commits for the tasks of {epic} do not add up to the epic branch's tree, so nothing landed")
     return run(["git", "rev-parse", "HEAD"], worktree, None).strip()

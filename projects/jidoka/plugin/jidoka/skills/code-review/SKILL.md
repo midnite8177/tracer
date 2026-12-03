@@ -38,7 +38,10 @@ The `line` is where the comment stood in the new file, or the nearest line of th
 holds `"demo"`, the visible behavior that shows its fix is done, and `"seams"`,
 where that behavior is observed, each a line or two in your own words with no
 file path in it, because the task filed from the finding takes them as its Demo
-and Seams. Without them the task is filed labeled `needs-triage`. Write `[]`
+and Seams. Without them the task is filed labeled `needs-triage`. A `large` finding's `title` also becomes the task's title, and so a
+commit message when the epic lands one commit for each task: write it as one
+whole sentence of at most 80 characters that names no file, and the scheduler
+refuses a report whose large finding breaks that. Write `[]`
 when the lane
 finds nothing. Change no other file, and end with the count of findings.
 

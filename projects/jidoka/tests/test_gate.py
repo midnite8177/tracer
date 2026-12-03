@@ -376,6 +376,25 @@ class MergeOfABugEpicTests(GateCase):
         self.assertEqual(work, git(self.repo, "rev-parse", f"{landed}^{{tree}}"))
         self.assertEqual(("closed", landed), (self.shown(epic)["status"], self.metadata(epic)["gate.landed"]))
 
+    def test_a_task_commit_whose_subject_ends_in_an_ellipsis_is_refused_naming_its_task_and_nothing_lands(self):
+        epic = self.new_epic()
+        task = self.new_task_under(epic)
+        branch = self.hand_off(epic, {task: "till"})
+        self.rules("preset", epic, "bug-epic")
+        [action] = self.lap_actions(self.next_printed(epic))
+        self.leave_in(Path(action["worktree"]), self.work_file(task), "built\n")
+        fixture.git_commit_all(Path(action["worktree"]), "Missing: allow starts on other buckets in the scrip...")
+        self.build_done(epic, task)
+        main_before = git(self.repo, "rev-parse", "main")
+
+        done = self.merge(epic)
+
+        self.assertNotEqual(0, done.returncode)
+        self.assertIn(task, done.stderr)
+        self.assertIn("Missing: allow starts on other buckets in the scrip...", done.stderr)
+        self.assertEqual(main_before, git(self.repo, "rev-parse", "main"))
+        self.assertIn(branch, self.branches())
+
     def test_what_a_pass_changed_is_folded_into_the_commit_of_the_task_that_owns_the_file(self):
         epic, tasks, branch = self.bug_epic_at_the_gate(3, None)
         self.commit_on_epic_branch(branch, self.work_file(tasks[0]), "tidied\n")
