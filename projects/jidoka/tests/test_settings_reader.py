@@ -14,7 +14,8 @@ from settings_reader import (APP_KEYS, DEFAULT_SUITE_SECONDS_LIMIT, DOC_PATH_KEY
                              VALIDATION_SLACK_SECONDS, App, HandRun,
                              HandRunGroup, Settings, SettingsError, SuiteCommand, apps_of, find_settings,
                              problems_of_app, problems_in, read_settings, read_stored, repo_paths_in, require_stored,
-                             settings_of, settings_path, without_attribution_trailers)
+                             settings_of, settings_path, submodule_seconds_limit, without_attribution_trailers)
+from commands import COMMAND_TIMEOUT_SECONDS  # noqa: E402
 
 
 def stored_app(**changes) -> dict:
@@ -137,7 +138,8 @@ class ProblemsInTests(unittest.TestCase):
         every_key = stored_settings(
             glossary="GLOSSARY.md", adrs="docs/adr", glossary_and_adrs="private",
             rule_conflicts=[{"repo_rule": "a rule", "written_in": "CLAUDE.md", "overrules": "another"}],
-            lizard_limits={"ccn": 10, "length": 50, "arguments": 4}, commit_attribution=True)
+            lizard_limits={"ccn": 10, "length": 50, "arguments": 4}, commit_attribution=True,
+            submodule_seconds_limit=600)
         self.assertEqual([], problems_in(every_key))
 
     def test_names_each_key_the_writer_must_be_given_and_the_settings_lack(self):
@@ -151,7 +153,7 @@ class ProblemsInTests(unittest.TestCase):
     def test_says_what_each_key_must_hold_in_the_order_of_the_keys(self):
         wrong = stored_settings(lap_test_scope="some", worker_commands="make", slot_use=5, lap_limit=0, apps=[],
                                 glossary="/abs", adrs="../up", glossary_and_adrs="shared", rule_conflicts="none",
-                                lizard_limits=3, commit_attribution="yes")
+                                lizard_limits=3, commit_attribution="yes", submodule_seconds_limit=0)
 
         self.assertEqual(["lap_test_scope must be one of targeted, full",
                           "worker_commands must be a list of commands",
@@ -163,7 +165,8 @@ class ProblemsInTests(unittest.TestCase):
                           "glossary_and_adrs must be one of committed, private",
                           "rule_conflicts must be a list of conflicts",
                           "lizard_limits must be an object with ccn, length, arguments",
-                          "commit_attribution must be true or false"],
+                          "commit_attribution must be true or false",
+                          "submodule_seconds_limit must be a number of seconds above zero or null"],
                          problems_in(wrong))
 
     def test_says_what_is_wrong_with_each_rule_conflict(self):
@@ -408,6 +411,13 @@ class SettingsFieldsTests(unittest.TestCase):
             with self.subTest(stored=stored):
                 self.assertFalse(settings_with(**stored).commit_attribution)
 
+    def test_the_submodule_checkout_has_the_limit_the_settings_give_and_none_when_they_give_none_or_a_wrong_one(self):
+        self.assertEqual(600.0, settings_with(submodule_seconds_limit=600).submodule_seconds_limit)
+        for stored in ({}, {"submodule_seconds_limit": None}, {"submodule_seconds_limit": 0},
+                       {"submodule_seconds_limit": "ten"}, {"submodule_seconds_limit": True}):
+            with self.subTest(stored=stored):
+                self.assertIsNone(settings_with(**stored).submodule_seconds_limit)
+
     def test_takes_a_lizard_limit_the_settings_hold_wrongly_as_its_default(self):
         settings = settings_with(lizard_limits={"ccn": "ten", "length": 0, "arguments": 4})
 
@@ -522,6 +532,18 @@ class StoredSettingsTests(unittest.TestCase):
         self.store('{"lap_limit": 3}')
 
         self.assertEqual(3, find_settings(self.home, self.main_tree).lap_limit)
+
+    def test_the_submodule_checkout_of_a_repo_with_no_limit_in_its_settings_has_the_limit_of_any_other_git_call(self):
+        self.assertEqual(float(COMMAND_TIMEOUT_SECONDS), submodule_seconds_limit(self.home, self.main_tree))
+
+        self.store('{"lap_limit": 3}')
+
+        self.assertEqual(float(COMMAND_TIMEOUT_SECONDS), submodule_seconds_limit(self.home, self.main_tree))
+
+    def test_the_submodule_checkout_has_the_limit_the_stored_settings_give(self):
+        self.store('{"lap_limit": 3, "submodule_seconds_limit": 600}')
+
+        self.assertEqual(600.0, submodule_seconds_limit(self.home, self.main_tree))
 
     def test_a_repo_with_no_settings_is_refused_in_the_one_wording_that_points_at_onboarding(self):
         wording = f"no settings for {self.main_tree} in {self.home / 'repos'}. Run /jidoka:onboard to record them"

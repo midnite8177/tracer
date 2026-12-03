@@ -57,6 +57,10 @@ above zero. The object replaces the stored one whole. Left out, it keeps the sto
 "commit_attribution" is true when the commits that land keep their Co-Authored-By trailers, and false when landing
 drops them. Left out, it keeps the stored value, else false. It is true or false and nothing else.
 
+"submodule_seconds_limit" is how many seconds the submodule checkout of a new worktree may run before it is
+refused, a number above zero or null. Every other git call keeps its usual limit, and null gives the checkout
+that limit too. Left out, it keeps the stored value, else null.
+
 "rule_conflicts" lists the repo's rules that overrule jidoka's session rules.
 Each one quotes the repo's rule as "repo_rule", names the file that says it,
 relative to the repo root, as "written_in", and quotes the jidoka rule it

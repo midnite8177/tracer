@@ -139,7 +139,7 @@ def planned_workspace(bead: Bead, main_tree: Path) -> Workspace:
     return Workspace(branch, main_tree / WORKTREE_FOLDER / name, main_head(main_tree))
 
 
-def make_worktree(workspace: Workspace, main_tree: Path) -> None:
+def make_worktree(workspace: Workspace, home: Path, main_tree: Path) -> None:
     checked_out = worktree_branches(main_tree)
     path = workspace.worktree.resolve()
     if path in checked_out:
@@ -152,7 +152,7 @@ def make_worktree(workspace: Workspace, main_tree: Path) -> None:
         run(["git", "worktree", "add", "-q", str(path), workspace.branch], main_tree, None)
     else:
         run(["git", "worktree", "add", "-q", "-b", workspace.branch, str(path), workspace.start], main_tree, None)
-    check_out_submodules(path, main_tree)
+    check_out_submodules(path, main_tree, home)
 
 
 def refuse_factory_epic(bead: Bead, main_tree: Path) -> None:
@@ -174,8 +174,9 @@ def start(bead_id: str, main_tree: Path) -> Workspace:
         raise BenchError(f"{bead.id} is claimed by {bead.assignee}. Bench it after they release it")
     workspace = planned_workspace(bead, main_tree)
     hide_worktrees(main_tree)
-    make_worktree(workspace, main_tree)
-    private_docs.share(main_tree, workspace.worktree.resolve(), settings_reader.jidoka_home(None))
+    home = settings_reader.jidoka_home(None)
+    make_worktree(workspace, home, main_tree)
+    private_docs.share(main_tree, workspace.worktree.resolve(), home)
     run(["bd", "update", bead.id, "--claim"], main_tree, env)
     run(["bd", "update", bead.id,
          "--set-metadata", f"bench.branch={workspace.branch}",

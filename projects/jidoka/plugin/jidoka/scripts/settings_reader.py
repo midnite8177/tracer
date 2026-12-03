@@ -6,7 +6,7 @@ worktree, so every worktree of the repo finds the same file. The home is --jidok
 
 A script that needs a repo's settings asks for them here by the main worktree. `read_settings` gives one `Settings`
 value, whose fields are checked once, and refuses with the one wording every caller shares when the repo has none;
-`find_settings` gives None instead, for the bench, which works in a repo before it is onboarded. Only the writer,
+`find_settings` gives None instead, for the scripts that work in a repo before it is onboarded. Only the writer,
 repo_settings.py, works on the stored object itself (`read_stored`). The module also holds the
 whole schema of the stored settings, in two tables at its end: `REPO_KEYS` for the keys of the settings and
 `APP_KEYS` for the keys of an app. A key's entry holds its check, its default and how it is read, so a new key is one
@@ -28,10 +28,12 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, fields
 from pathlib import Path, PurePosixPath
 
+import commands as runners
 import routes
 import target_placeholder
 
 GIT_TIMEOUT_SECONDS = 30
+SUBMODULE_SECONDS_LIMIT = "submodule_seconds_limit"
 DEFAULT_SUITE_SECONDS_LIMIT = 1800.0
 VALIDATION_SLACK_SECONDS = 600
 GLOSSARY_AND_ADRS = "glossary_and_adrs"
@@ -158,7 +160,8 @@ class Settings:
     and lap_limit is 0 when the repo has none. The full suite, the untested apps and the hand-run groups are worked
     out from the apps each time they are asked for, so a change to an app's test command reaches every script at
     once. commit_attribution is True only when the settings say so, so a repo with no such setting drops the
-    attribution trailers from the commits it lands."""
+    attribution trailers from the commits it lands. submodule_seconds_limit is how long a new worktree's submodule
+    checkout may run, or None for the limit of any other git call."""
     path: Path
     apps: tuple[App, ...]
     app_problems: dict[str, tuple[str, ...]]
@@ -168,6 +171,7 @@ class Settings:
     lizard_limits: dict[str, int]
     private_docs: tuple[str, ...]
     commit_attribution: bool
+    submodule_seconds_limit: float | None
 
     def find_app(self, name: str) -> App | None:
         """The first app that has the name, or None when none has it."""
@@ -373,11 +377,19 @@ def read_settings(home: Path, main_tree: Path) -> Settings:
 
 
 def find_settings(home: Path, main_tree: Path) -> Settings | None:
-    """The settings stored for the main worktree, or None when the repo has none, for the one caller that works
-    in a repo before it is onboarded."""
+    """The settings stored for the main worktree, or None when the repo has none."""
     path = settings_path(home, main_tree)
     stored = load(path)
     return settings_of(stored, path) if stored else None
+
+
+def submodule_seconds_limit(home: Path, main_tree: Path) -> float:
+    """How long a new worktree's submodule checkout may run: the repo settings' `submodule_seconds_limit`, else the
+    limit of any other git call, which is also the limit of a repo with no settings."""
+    settings = find_settings(home, main_tree)
+    if settings is None or settings.submodule_seconds_limit is None:
+        return float(runners.COMMAND_TIMEOUT_SECONDS)
+    return settings.submodule_seconds_limit
 
 
 def built_in_commands(home: Path) -> list[str]:
@@ -779,6 +791,11 @@ REPO_KEYS: dict[str, RepoKey] = {
     COMMIT_ATTRIBUTION: RepoKey(must_be(lambda value: isinstance(value, bool), "true or false"), False,
                                 (Reading("commit_attribution",
                                          lambda stored: stored.get(COMMIT_ATTRIBUTION) is True),), False),
+    SUBMODULE_SECONDS_LIMIT: RepoKey(must_be(lambda value: value is None or is_positive_number(value),
+                                             "a number of seconds above zero or null"), None,
+                                     (Reading("submodule_seconds_limit",
+                                              lambda stored: limit_of(stored.get(SUBMODULE_SECONDS_LIMIT))),),
+                                     False),
 }
 GIVEN_KEYS = [key for key, spec in REPO_KEYS.items() if spec.default is GIVEN]
 DEFAULTS = {key: spec.default for key, spec in REPO_KEYS.items() if spec.default is not GIVEN}

@@ -105,14 +105,21 @@ def keeping_reads() -> Iterator[None]:
 
 
 def capture(args: list[str], cwd: Path, env: dict[str, str] | None) -> subprocess.CompletedProcess:
-    """Runs the command in env, or in the inherited environment when env is None."""
+    """Runs the command in env, or in the inherited environment when env is None, for at most
+    COMMAND_TIMEOUT_SECONDS."""
+    return capture_within(args, cwd, env, COMMAND_TIMEOUT_SECONDS)
+
+
+def capture_within(args: list[str], cwd: Path, env: dict[str, str] | None,
+                   timeout_seconds: float) -> subprocess.CompletedProcess:
+    """Runs the command as `capture` does, for a step whose limit is not the usual one."""
     try:
         return subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=COMMAND_TIMEOUT_SECONDS)
+                              errors="replace", timeout=timeout_seconds)
     except OSError as error:
         raise CommandError(f"cannot run {args[0]}: {error}") from error
     except subprocess.TimeoutExpired as error:
-        raise CommandError(f"{' '.join(args[:3])} did not finish in {COMMAND_TIMEOUT_SECONDS} seconds") from error
+        raise CommandError(f"{' '.join(args[:3])} did not finish in {timeout_seconds} seconds") from error
     finally:
         if _reads is not None and args[:1] == ["bd"]:
             _reads.forget_after(args[1:])
@@ -123,7 +130,12 @@ def run(args: list[str], cwd: Path, env: dict[str, str] | None) -> str:
 
     A nonzero exit raises CommandError with its stderr.
     """
-    done = capture(args, cwd, env)
+    return run_within(args, cwd, env, COMMAND_TIMEOUT_SECONDS)
+
+
+def run_within(args: list[str], cwd: Path, env: dict[str, str] | None, timeout_seconds: float) -> str:
+    """The command's stdout, as `run` gives it, for a step whose limit is not the usual one."""
+    done = capture_within(args, cwd, env, timeout_seconds)
     if done.returncode != 0:
         detail = done.stderr.strip() or done.stdout.strip()
         raise CommandError(f"{' '.join(args[:3])} failed: {detail}")

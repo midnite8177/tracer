@@ -1066,6 +1066,34 @@ class CommitAttributionTests(OnboardingFixture, unittest.TestCase):
                 self.assertEqual([], self.stored_files())
 
 
+class SubmoduleSecondsLimitTests(OnboardingFixture, unittest.TestCase):
+    """How long a new worktree's submodule checkout may run."""
+
+    def test_settings_hold_no_submodule_limit_when_none_is_given(self):
+        done = self.write(self.repo, tracer_settings())
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIsNone(json.loads(self.show(self.repo).stdout)["submodule_seconds_limit"])
+
+    def test_the_submodule_limit_is_recorded_and_kept_by_a_rerun_that_leaves_it_out(self):
+        self.write(self.repo, {**tracer_settings(), "submodule_seconds_limit": 600})
+
+        kept = self.write(self.repo, {"lap_limit": 5})
+        kept_value = json.loads(self.show(self.repo).stdout)["submodule_seconds_limit"]
+
+        self.assertEqual(0, kept.returncode, kept.stderr)
+        self.assertEqual(600, kept_value)
+
+    def test_refuses_a_submodule_limit_that_is_not_a_number_above_zero_and_writes_nothing(self):
+        for value in (0, -5, "ten", True, [600]):
+            with self.subTest(value=value):
+                done = self.write(self.repo, {**tracer_settings(), "submodule_seconds_limit": value})
+
+                self.assertEqual(1, done.returncode)
+                self.assertIn("submodule_seconds_limit must be a number of seconds above zero or null", done.stderr)
+                self.assertEqual([], self.stored_files())
+
+
 class LizardAndOnboardLineTests(OnboardingFixture, unittest.TestCase):
     """Lizard limits and the session hook's line that says to onboard."""
 

@@ -185,6 +185,12 @@ The settings:
   or `true` when the repo's rules or its log ask for attribution lines, and
   ask the user to confirm. Left out, it keeps its stored value, else
   `false`. Landing a bead or an epic drops the trailers when it is `false`.
+- `submodule_seconds_limit`: how many seconds a new worktree's submodule
+  checkout may run, a number above zero or `null`. Every other git call keeps
+  its usual limit. Leave it out unless the repo has submodules large enough
+  that a checkout runs past the limit of any other git call, and then ask the
+  user for a limit. Left out, it keeps its stored value, else `null`, which
+  gives the checkout the limit of any other git call.
 - `moved_lines`: the exact lines to take out of `CLAUDE.local.md`.
 
 A person never reads `null`. When you offer a null value as a choice or show
