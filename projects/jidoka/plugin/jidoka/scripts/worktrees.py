@@ -28,15 +28,52 @@ def remove_worktree(path: Path, main_tree: Path) -> None:
 def check_out_submodules(path: Path, main_tree: Path) -> None:
     """Checks out the submodules of a worktree that git worktree add just made, because that command leaves each
     submodule folder empty and a test command can read one. A repo without submodules has no .gitmodules and sees no
-    git call. When a submodule cannot be fetched, it removes the worktree again, so a retry makes it afresh instead of
-    reusing one with an empty submodule, and raises the CommandError."""
+    git call.
+
+    A submodule that the main checkout holds is cloned from the main checkout's copy, with its objects taken from there
+    through an alternate, so the clone copies no history and contacts no remote. Then a plain submodule update
+    fetches whatever the main checkout lacked. When a submodule still cannot be checked out, it removes the worktree
+    again, so a retry makes it afresh instead of reusing one with an empty submodule, and raises a CommandError that
+    names the worktree."""
     if not (path / ".gitmodules").exists():
         return
     try:
+        clone_from_main_checkout(path, main_tree)
         run(["git", "submodule", "update", "--init", "--recursive", "--quiet"], path, None)
-    except CommandError:
+    except CommandError as error:
         remove_worktree(path, main_tree)
-        raise
+        raise CommandError(f"in the worktree {path}, {error}") from error
+
+
+def submodules_of(tree: Path) -> list[tuple[str, str]]:
+    """The name and folder of each submodule that the tree's .gitmodules lists."""
+    listed = capture(["git", "config", "--file", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$"], tree, None)
+    entries = []
+    for line in listed.stdout.splitlines():
+        key, _, folder = line.partition(" ")
+        entries.append((key.removeprefix("submodule.").removesuffix(".path"), folder))
+    return entries
+
+
+def clone_from_main_checkout(tree: Path, counterpart: Path) -> None:
+    """Checks out each submodule of the tree that the counterpart, the same folder of the main checkout, has checked
+    out, then does the same for the submodules inside it. A submodule that this cannot check out is left for the
+    plain update that follows. The file transport is allowed for the clone because its url is the main checkout's own
+    folder; the remote url the clone then names is the one the repo configures."""
+    for name, folder in submodules_of(tree):
+        held = counterpart / folder
+        if not (held / ".git").exists():
+            continue
+        remote = capture(["git", "config", "--get", f"submodule.{name}.url"], counterpart, None).stdout.strip()
+        if not remote:
+            continue
+        held_git_dir = Path(run(["git", "rev-parse", "--absolute-git-dir"], held, None).strip())
+        capture(["git", "-c", "protocol.file.allow=always", "-c", f"submodule.{name}.url={held_git_dir.as_uri()}",
+                 "submodule", "update", "--init", "--no-fetch", "--quiet", "--reference", str(held_git_dir), "--",
+                 folder], tree, None)
+        if (tree / folder / ".git").exists():
+            capture(["git", "remote", "set-url", "origin", remote], tree / folder, None)
+            clone_from_main_checkout(tree / folder, held)
 
 
 def cut_detached(path: Path, head: str, home: Path, main_tree: Path) -> None:
