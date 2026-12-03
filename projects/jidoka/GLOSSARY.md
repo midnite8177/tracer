@@ -276,7 +276,9 @@ _Avoid_: Code review, audit, spec review
 **Fix worker**:
 The one worker of a pass, on the standard tier, that fixes the review's
 small and medium findings of high or medium confidence. A script commits
-its changes as one commit of their own, and validation follows.
+its changes to the epic's files as one commit of their own, and validation
+follows. The script undoes the worker's change to any other file and files it
+outside the epic as discovered work, naming the finding it served.
 _Avoid_: Fixer, repair agent, cleanup worker
 
 **Validation**:

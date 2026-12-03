@@ -285,20 +285,6 @@ class FixWorkerTests(ReviewCase):
         self.assertEqual(head, test_validation.git(self.repo, "rev-parse", branch))
         self.assertEqual(["fix"], [each["action"] for each in self.next_printed(epic)["actions"]])
 
-    def test_a_fix_that_changes_a_file_outside_the_epics_files_is_refused_and_nothing_is_committed(self):
-        epic, printed = self.finish_epic_at_the_review()
-        branch = self.metadata(epic)["factory.branch"]
-        head = test_validation.git(self.repo, "rev-parse", branch)
-        moved = self.reviewed(printed, self.FINDINGS)
-        self.leave_in(Path(self.fix_action_of(moved)["worktree"]), "README.md", "stray\n")
-
-        done = self.report_fix(epic)
-
-        self.assertEqual(1, done.returncode)
-        self.assertIn("README.md", done.stderr)
-        self.assertEqual(head, test_validation.git(self.repo, "rev-parse", branch))
-        self.assertEqual(["fix"], [each["action"] for each in self.next_printed(epic)["actions"]])
-
     def test_a_fix_whose_worktree_is_gone_is_refused_instead_of_settled_as_a_fix_that_changed_nothing(self):
         epic, printed = self.finish_epic_at_the_review()
         branch = self.metadata(epic)["factory.branch"]
@@ -326,6 +312,107 @@ class FixWorkerTests(ReviewCase):
         self.assertEqual(1, done.returncode)
         self.assertIn(str(worktree), done.stderr)
         self.assertEqual(head, test_validation.git(self.repo, "rev-parse", branch))
+
+
+class FixOutsideTheEpicTests(ReviewCase):
+    OUTSIDE = "README.md"
+    FINDINGS = {"comments": [finding("Echo", "small", "high")],
+                "standards": [finding("Long function", "medium", "medium", OUTSIDE)]}
+
+    def fixed_outside(self) -> tuple[str, str, dict]:
+        """Settles a fix that changed a file of the epic and a file outside it; returns the epic, its branch and the
+        scheduler's report."""
+        epic, printed = self.finish_epic_at_the_review()
+        branch = self.metadata(epic)["factory.branch"]
+        worktree = Path(self.fix_action_of(self.reviewed(printed, self.FINDINGS))["worktree"])
+        self.leave_in(worktree, BUILT_FILE, "total = 2\n")
+        self.leave_in(worktree, self.OUTSIDE, "stray\n")
+        done = self.report_fix(epic)
+        self.assertEqual(0, done.returncode, done.stderr)
+        return epic, branch, json.loads(done.stdout)
+
+    def texts_of(self, task: str) -> list[str]:
+        return [str(each["text"]) for each in self.comments(task)]
+
+    def test_a_fix_that_changes_a_file_outside_the_epics_files_keeps_the_epics_files_and_undoes_the_other(self):
+        epic, branch, fixed = self.fixed_outside()
+
+        self.assertEqual("total = 2", test_validation.git(self.repo, "show", f"{branch}:{BUILT_FILE}"))
+        self.assertEqual(test_validation.git(self.repo, "show", f"main:{self.OUTSIDE}"),
+                         test_validation.git(self.repo, "show", f"{branch}:{self.OUTSIDE}"))
+        self.assertEqual(FIX_SUBJECT, self.epic_log(epic)[0])
+        self.assertEqual(([BUILT_FILE], [self.OUTSIDE]), (fixed["fix"]["changed"], fixed["fix"]["undone"]))
+        self.assertEqual("pass", fixed["validation"]["result"])
+
+    def test_each_undone_file_is_filed_outside_the_epic_as_discovered_work_that_names_its_finding(self):
+        epic, branch, fixed = self.fixed_outside()
+
+        [task] = fixed["fix"]["filed"]
+        self.assertEqual((None, {("discovered-from", epic)}), (self.shown(task).get("parent"), self.links_of(task)))
+        self.assertNotIn(task, self.children_of(epic).values())
+        self.assertNotIn("lap.area", self.metadata(task))
+        self.assertEqual("A fix of Long function reaches a file outside the epic", self.shown(task)["title"])
+        description = self.shown(task)["description"]
+        self.assertIn("Long function", description)
+        self.assertNotIn("Echo", description)
+        self.assertNotIn(self.OUTSIDE, description)
+        self.assertIn(f"found at: {self.OUTSIDE}", self.texts_of(task))
+
+    def test_an_undone_file_that_no_finding_names_is_filed_with_every_finding_the_fix_held(self):
+        epic, printed = self.finish_epic_at_the_review()
+        moved = self.reviewed(printed, {"comments": [finding("Echo", "small", "high")],
+                                        "standards": [finding("Long function", "medium", "medium")]})
+        worktree = Path(self.fix_action_of(moved)["worktree"])
+        self.leave_in(worktree, self.OUTSIDE, "stray\n")
+
+        done = self.report_fix(epic)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        [task] = json.loads(done.stdout)["fix"]["filed"]
+        description = self.shown(task)["description"]
+        self.assertIn("Echo", description)
+        self.assertIn("Long function", description)
+
+    def test_an_undone_file_whose_findings_make_a_title_too_long_is_filed_under_a_whole_title_naming_the_epic(self):
+        long_title = "Collapse the three near-identical total helpers into one that every caller of the till shares"
+        epic, printed = self.finish_epic_at_the_review()
+        moved = self.reviewed(printed, {"standards": [finding(long_title, "medium", "medium", self.OUTSIDE)]})
+        self.leave_in(Path(self.fix_action_of(moved)["worktree"]), self.OUTSIDE, "stray\n")
+
+        done = self.report_fix(epic)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        [task] = json.loads(done.stdout)["fix"]["filed"]
+        shown = self.shown(task)
+        self.assertEqual(f"A review fix of the epic {epic} reaches a file outside it", shown["title"])
+        self.assertIn(long_title, shown["description"])
+
+    def test_a_fix_that_changes_only_the_epics_files_files_nothing(self):
+        epic, printed = self.finish_epic_at_the_review()
+        moved = self.reviewed(printed, self.FINDINGS)
+        self.leave_in(Path(self.fix_action_of(moved)["worktree"]), BUILT_FILE, "total = 2\n")
+
+        done = self.report_fix(epic)
+
+        fixed = json.loads(done.stdout)["fix"]
+        self.assertEqual(([], []), (fixed["undone"], fixed["filed"]))
+
+    def test_a_fix_that_adds_a_file_in_an_acceptance_folder_and_changes_a_file_outside_the_epic_is_still_refused(self):
+        epic, printed = self.finish_epic_at_the_review()
+        branch = self.metadata(epic)["factory.branch"]
+        head = test_validation.git(self.repo, "rev-parse", branch)
+        worktree = Path(self.fix_action_of(self.reviewed(printed, self.FINDINGS))["worktree"])
+        spec = f"{test_scheduler.ACCEPTANCE}/till.feature"
+        self.leave_in(worktree, spec, "stray\n")
+        self.leave_in(worktree, self.OUTSIDE, "stray\n")
+
+        done = self.report_fix(epic)
+
+        self.assertEqual(1, done.returncode)
+        self.assertIn(spec, done.stderr)
+        self.assertEqual(head, test_validation.git(self.repo, "rev-parse", branch))
+        self.assertEqual("stray", (worktree / self.OUTSIDE).read_text(encoding="utf-8").strip())
+
 
 
 class LargeFindingTests(ReviewCase):

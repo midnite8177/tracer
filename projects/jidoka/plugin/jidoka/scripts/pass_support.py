@@ -115,9 +115,11 @@ class StageToRun:
 @dataclass(frozen=True)
 class Committed:
     """What settling a stage's worktree did: the commit the epic branch now ends with, or its old head when the worker
-    changed nothing, and the paths the commit changed."""
+    changed nothing, the paths the commit changed, and the paths whose changes were put back instead of committed,
+    which is none for a stage whose strays are refused."""
     head: str
     changed: list[str]
+    undone: list[str]
 
     def fields(self) -> dict:
         return {"head": self.head, "changed": self.changed}
@@ -183,25 +185,77 @@ def owed_in_worktree(stage: Stage, epic: str, shown: dict, branch: str, settings
     return found
 
 
+@dataclass(frozen=True)
+class Changes:
+    """The paths a stage's worktree changed, sorted, by what the stage may do with them: `kept` are the paths the stage
+    may commit, `stray` the paths that are not among its allowed paths, and `barred` the paths inside an acceptance
+    folder, whatever the stage may add."""
+    kept: list[str]
+    stray: list[str]
+    barred: list[str]
+
+
 def commit_worktree(found: StageToRun, check: Callable[[list[str]], None], settings: Settings) -> Committed:
     """Takes what the stage's worker left in its worktree: stages it, refuses a path inside an acceptance folder and
     a path the stage may not touch, lets `check` refuse the changed paths, and commits them as one commit in the
     worktree. Nothing is committed when nothing changed, and the head is then the one the worker started from."""
-    changed = changed_within(found.worktree, found.files, protected_folders(settings), found.stage.name,
-                             found.stage.allowed_kind, found.stage.may_add_files)
-    check(changed)
+    return commit_changes(found, check, settings, False)
+
+
+def commit_keeping_the_allowed_paths(found: StageToRun, check: Callable[[list[str]], None],
+                                     settings: Settings) -> Committed:
+    """Commits what the stage's worker left as `commit_worktree` does, except that a path the stage may not touch is put
+    back as the head holds it, or deleted when the head lacks it, instead of refusing the stage, and `undone` names it.
+    A path inside an acceptance folder still refuses the stage whole, with nothing put back."""
+    return commit_changes(found, check, settings, True)
+
+
+def commit_changes(found: StageToRun, check: Callable[[list[str]], None], settings: Settings,
+                   undoes_strays: bool) -> Committed:
+    changes = changed_within(found.worktree, found.files, protected_folders(settings), found.stage.may_add_files)
+    undone: list[str] = []
+    if undoes_strays and not changes.barred:
+        undone = changes.stray
+        put_back(found.worktree, undone)
+        changes = Changes(changes.kept, [], [])
+    refuse_what_the_stage_may_not_change(changes, found.stage)
+    check(changes.kept)
     head = found.head
-    if changed:
+    if changes.kept:
         run(["git", "commit", "--quiet", "--message", found.stage.commit_message], found.worktree, env_as_factory())
         head = head_of("HEAD", found.worktree) or found.head
-    return Committed(head, changed)
+    return Committed(head, changes.kept, undone)
+
+
+def put_back(worktree: Path, paths: list[str]) -> None:
+    """Puts each staged path back as the worktree's head holds it. A path the head lacks is deleted, because
+    `git checkout HEAD` cannot restore it. A path is read literally, so one named like a pattern does not reach a
+    path that matches it."""
+    added = set(added_since_head(worktree))
+    env = env_as_factory()
+    restored = [path for path in paths if path not in added]
+    deleted = [path for path in paths if path in added]
+    if restored:
+        run(["git", "--literal-pathspecs", "checkout", "HEAD", "--", *restored], worktree, env)
+    if deleted:
+        run(["git", "--literal-pathspecs", "rm", "-q", "-f", "--", *deleted], worktree, env)
 
 
 def settle_worktree(found: StageToRun, check: Callable[[list[str]], None], settings: Settings, home: Path,
                     main_tree: Path) -> Committed:
     """Commits what the stage's worker left, as `commit_worktree` does, moves the epic branch to the commit and
     removes the worktree."""
-    committed = commit_worktree(found, check, settings)
+    return settle_commit(found, commit_worktree(found, check, settings), home, main_tree)
+
+
+def settle_keeping_the_allowed_paths(found: StageToRun, check: Callable[[list[str]], None], settings: Settings,
+                                     home: Path, main_tree: Path) -> Committed:
+    """Commits what the stage's worker left, as `commit_keeping_the_allowed_paths` does, moves the epic branch to the
+    commit and removes the worktree."""
+    return settle_commit(found, commit_keeping_the_allowed_paths(found, check, settings), home, main_tree)
+
+
+def settle_commit(found: StageToRun, committed: Committed, home: Path, main_tree: Path) -> Committed:
     move_epic_branch(found.branch, found.head, committed.head, home, main_tree)
     remove_worktree(found.worktree, main_tree)
     return committed
@@ -239,22 +293,27 @@ def worktree_at(path: Path, head: str, home: Path, main_tree: Path) -> None:
     (path / SCRATCH_FOLDER).mkdir(exist_ok=True)
 
 
-def changed_within(worktree: Path, allowed: list[str], protected: list[PurePosixPath], stage: str,
-                   allowed_kind: str, may_add_files: bool) -> list[str]:
-    """Every path the stage's worktree changed, refusing when one lies in a protected folder, whatever the stage may
-    add, and when one is not among the allowed paths. A path that is not at the worktree's head is a new file, which
-    `may_add_files` allows. `stage` and `allowed_kind` word the refusal."""
+def changed_within(worktree: Path, allowed: list[str], protected: list[PurePosixPath],
+                   may_add_files: bool) -> Changes:
+    """Every path the stage's worktree changed, split into the paths it may commit, the paths that are not among the
+    allowed paths, and the paths in a protected folder, whatever the stage may add. A path that is not at the
+    worktree's head is a new file, which `may_add_files` allows."""
     changed = stage_without_scratch(worktree)
     barred = [path for path in changed if is_protected(path, protected)]
-    if barred:
-        raise PassError(f"the {stage} changed paths inside an acceptance folder: {', '.join(barred)}, so nothing was "
-                        "written")
     added = set(added_since_head(worktree)) if may_add_files else set()
-    stray = [path for path in changed if path not in allowed and path not in added]
-    if stray:
-        raise PassError(f"the {stage} changed paths that are not {allowed_kind}: {', '.join(stray)}, so nothing was "
-                        "written")
-    return changed
+    stray = [path for path in changed if path not in barred and path not in allowed and path not in added]
+    return Changes([path for path in changed if path not in barred and path not in stray], stray, barred)
+
+
+def refuse_what_the_stage_may_not_change(changes: Changes, stage: Stage) -> None:
+    """Refuses, writing nothing, when a path lies in a protected folder or is not among the paths the stage may
+    touch. `stage` and its `allowed_kind` word the refusal."""
+    if changes.barred:
+        raise PassError(f"the {stage.name} changed paths inside an acceptance folder: {', '.join(changes.barred)}, so "
+                        "nothing was written")
+    if changes.stray:
+        raise PassError(f"the {stage.name} changed paths that are not {stage.allowed_kind}: "
+                        f"{', '.join(changes.stray)}, so nothing was written")
 
 
 def move_epic_branch(branch: str, old: str, new: str, home: Path, main_tree: Path) -> None:

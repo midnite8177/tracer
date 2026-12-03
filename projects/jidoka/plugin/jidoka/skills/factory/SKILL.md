@@ -884,7 +884,9 @@ the printed route, native Sonnet, with the prompt of a native batch.
    action's `findings` with its `lane`, `file`, `line`, `title`, `note`,
    `size` and, when it has one, `deleted`, and these limits: it works only in the worktree, edits only the
    action's `files`, commits nothing, runs no `bd` command that changes
-   anything, starts no workers, and asks no question. A bare command's tool result is its exit status: a
+   anything, starts no workers, and asks no question. The prompt also says
+   that the scheduler undoes a change to any file outside `files`, and files
+   it outside the epic as discovered work with the finding it served. A bare command's tool result is its exit status: a
    non-zero exit comes back as an error with the code, so a step needs no
    `echo $?`. Its job: fix each finding, and leave alone one that turns
    out wrong. A finding with `deleted` is about a comment the tidy removed:

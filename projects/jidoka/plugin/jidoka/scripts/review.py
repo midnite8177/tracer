@@ -37,11 +37,15 @@ the same problem adds a sighting to it. The settled review records the head it c
 counts its pass through pass_ledger.py.
 
 The fix worker, on the standard tier, fixes those findings in a detached worktree at .worktrees/fix-<epic> and
-commits nothing. `settle_fix` refuses, writing nothing, when the worktree changed a path outside the epic's files that
-the epic's head already holds, added a file in an acceptance folder, or is gone or at another head than the worker
-started from. Otherwise it commits the change as one commit, "Review fixes", fast-forwards the epic branch to it under
-the merge lock, and moves `review.head` to it, so no later review covers the fixes again and the pass owes no other
-review. Validation then runs everything.
+commits nothing. `settle_fix` refuses, writing nothing, when the worktree changed a path inside an acceptance folder,
+or is gone or at another head than the worker started from. A path outside the epic's files that the epic's head
+already holds does not refuse the fix: `settle_fix` puts that path back, and once the commit is made files each such
+path outside the epic as discovered work, linked discovered-from to the epic, naming the findings the change served:
+those that name the path, or all of the fix's when none does. A new file outside the epic's files is part of the fix,
+since the fix may move code into one. The task's title names those findings when it fits whole within the title limit
+and names no file, and names the epic otherwise. `settle_fix` commits the rest as one commit,
+"Review fixes", fast-forwards the epic branch to it under the merge lock, and moves `review.head` to it, so no later
+review covers the fixes again and the pass owes no other review. Validation then runs everything.
 
 Everything here writes to bd with BEADS_ACTOR set to jidoka.
 """
@@ -207,6 +211,17 @@ class FixToRun:
 
     def fields(self) -> dict:
         return {**self.stage.fields(), "findings": [each.fields() for each in self.findings]}
+
+
+@dataclass(frozen=True)
+class Fixed:
+    """What a settled fix did: the commit it made, which names the paths outside the epic's files whose changes it
+    undid, and the tasks it filed outside the epic for them."""
+    committed: Committed
+    filed: list[str]
+
+    def fields(self) -> dict:
+        return {**self.committed.fields(), "undone": self.committed.undone, "filed": self.filed}
 
 
 def finding_of(lane: str, value: object, where: str) -> Finding:
@@ -419,16 +434,46 @@ def settle(epic: str, branch: str, settings: Settings, home: Path, main_tree: Pa
     return Reviewed(owed.head, fixes, file_large(epic, large, main_tree), unsure)
 
 
-def settle_fix(epic: str, branch: str, settings: Settings, home: Path, main_tree: Path) -> Committed:
-    """Commits what the fix worker left as one commit on the epic branch, and moves the review's fixed point past
-    it."""
+def served_by(path: str, findings: list[Finding]) -> list[Finding]:
+    """The findings a change to the path served: those that name the path, or all of the fix's findings when none
+    does, because the worker followed one of them there."""
+    named = [each for each in findings if each.file == path or path in each.title or path in each.note]
+    return named or findings
+
+
+def undone_work(epic: str, path: str, served: list[Finding]) -> FoundWork:
+    """The change the scheduler undid, in words that name the findings it served. The path goes to the `found at:`
+    comment, because the description names no file."""
+    titles = ", ".join(each.title for each in served)
+    what = (f"The fix worker of the review of the epic {epic} changed a file outside the epic's files while it fixed "
+            f"{titles}. The scheduler undid the change and filed it here. The file is the one the found-at comment "
+            "names.\n\nThe findings it served:\n"
+            + "\n".join(f"- {each.title}: {each.note}" for each in served))
+    return FoundWork(undone_title(epic, path, titles), what, None, None, path)
+
+
+def undone_title(epic: str, path: str, titles: str) -> str:
+    """The task's title names the findings when that title is whole within the title limit and names no file, because
+    the title becomes a commit message when an epic lands one commit for each task; otherwise it names the epic."""
+    named = f"A fix of {titles} reaches a file outside the epic"
+    if len(named) <= TITLE_LIMIT and path not in named:
+        return named
+    return f"A review fix of the epic {epic} reaches a file outside it"
+
+
+def settle_fix(epic: str, branch: str, settings: Settings, home: Path, main_tree: Path) -> Fixed:
+    """Commits what the fix worker left in the epic's files as one commit on the epic branch, and moves the review's
+    fixed point past it. The worker's changes to any other file are undone first, and each is filed outside the epic
+    with the findings it served once the commit is made."""
     shown = read_bead(epic, main_tree)
     owed = fix_owed(epic, shown, branch, settings, main_tree)
     if owed is None:
         raise ReviewError(f"{epic} waits on no fix, so nothing was written")
     pass_support.refuse_a_lost_worktree(owed.stage)
-    settled = pass_support.settle_worktree(owed.stage, accepts_any_change, settings, home, main_tree)
+    settled = pass_support.settle_keeping_the_allowed_paths(owed.stage, accepts_any_change, settings, home, main_tree)
+    filed = [file_found_outside(undone_work(epic, path, served_by(path, owed.findings)), epic, main_tree)
+             for path in settled.undone]
     env = env_as_factory()
     run(["bd", "comment", epic, settled.comment(FIX_COMMENT_SUBJECT)], main_tree, env)
     run(["bd", "update", epic, *set_metadata((HEAD_KEY, settled.head)), *unset_metadata(FIXES_KEY)], main_tree, env)
-    return settled
+    return Fixed(settled, filed)
