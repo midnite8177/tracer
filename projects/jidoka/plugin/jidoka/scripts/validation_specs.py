@@ -1,11 +1,15 @@
 """The acceptance specs of a validation: which specs an epic's validation runs, and the run of them side by side.
 
 The specs are the ones the epic's tasks record, those they make pass and those planning marked as already true, each
-under the app that the task records beside them, because the spec command cannot list the specs it holds. A spec that two
-tasks record runs once. Each spec runs alone, as run_specs.py runs a named spec, in the validation worktree.
+under the app that the task records beside them, because the spec command cannot list the specs it holds, and every
+spec that the spec_list of such an app prints in the validation worktree, so that a spec an earlier epic added runs
+too. An app that none of the epic's tasks records specs under is not listed, so it cannot block the epic. A spec
+that two tasks record, or that a task records and a list prints, runs once. Each spec runs alone, as run_specs.py runs
+a named spec, in the validation worktree.
 
 `specs_to_run` plans the run from the epic's beads and the repo settings, and refuses what cannot run, so that
-validation asks for it before its suite and not after. `run_all` runs a plan.
+validation asks for it before its suite and not after. `with_listed_specs` adds the specs the plan's apps list, once
+the worktree exists. `run_all` runs a plan.
 
 The specs run on the slots that no other running epic holds, at least one, as slots.py says, and never more at once
 than those slots. Each running spec has a slot of its own, which it learns from the environment variable JIDOKA_SLOT,
@@ -29,7 +33,7 @@ import settings_reader
 import slots
 import spec_commands
 import specs
-from commands import read_bead
+from commands import read_bead, run_test_command
 from pass_support import PassError
 
 SLOT_VARIABLE = "JIDOKA_SLOT"
@@ -137,6 +141,42 @@ def specs_to_run(epic: str, settings: settings_reader.Settings, main_tree: Path)
         except (settings_reader.SettingsError, spec_commands.SpecCommandError) as error:
             raise SpecsRunError(str(error)) from error
     return jobs
+
+
+def listed_specs(app: settings_reader.App, spec_list: str, worktree: Path) -> list[str]:
+    """The names of the specs the app's spec_list prints in the worktree, one to a line, a name given twice once;
+    raises SpecsRunError when the command fails or prints no spec."""
+    done = run_test_command(spec_list, worktree)
+    if done.returncode != 0:
+        raise SpecsRunError(f"the spec_list of app {app.name!r} exited {done.returncode}, so validation cannot tell "
+                            f"which specs the app holds:\n{done.stdout}{done.stderr}")
+    try:
+        names = specs.named_specs([line for line in done.stdout.splitlines() if line.strip()])
+    except specs.SpecsError as error:
+        raise SpecsRunError(f"the spec_list of app {app.name!r} printed a line that is no spec name. {error}") from error
+    if not names:
+        raise SpecsRunError(f"the spec_list of app {app.name!r} lists no spec, so validation cannot tell which "
+                            "specs the app holds")
+    return names
+
+
+def with_listed_specs(jobs: list[SpecToRun], settings: settings_reader.Settings, worktree: Path) -> list[SpecToRun]:
+    """The jobs, then a job for each spec that the spec_list of an app the jobs already cover prints in the worktree and
+    the jobs lack. An app with no spec_list adds none, and an app no job covers is not listed."""
+    planned = {(job.app, job.name) for job in jobs}
+    covered = {job.app for job in jobs}
+    added = []
+    for app in settings.apps:
+        if app.spec_list is None or app.name not in covered:
+            continue
+        try:
+            for name in listed_specs(app, app.spec_list, worktree):
+                if (app.name, name) not in planned:
+                    planned.add((app.name, name))
+                    added.append(SpecToRun(app.name, name, spec_commands.command_for_one(app, name)))
+        except spec_commands.SpecCommandError as error:
+            raise SpecsRunError(str(error)) from error
+    return [*jobs, *added]
 
 
 def run_one(job: SpecToRun, slot: int, worktree: Path) -> TimedSpecRun:

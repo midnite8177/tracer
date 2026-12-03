@@ -137,7 +137,11 @@ The settings:
   "DisplayName~<spec>"`). Read them from how the folder's specs run; if the
   folder has no runner yet, record both as `null`. An app that leaves them
   out has none, and the script refuses a `spec_command` without an
-  acceptance folder or without a `spec_target`. `spec_seconds_limit` is how
+  acceptance folder or without a `spec_target`. `spec_list` is a command
+  that prints the name of every spec the app holds, one to a line, so that
+  validation runs the specs earlier epics added as well as the epic's own;
+  record it when the runner can list its specs, else `null`, and the script
+  refuses a `spec_list` without a `spec_command`. `spec_seconds_limit` is how
   many seconds a validation's run of the app's specs may take, a number above
   zero, or `null` for no limit; a repo does not hold it, so ask the user.
   `suite_seconds_limit` is how many seconds validation lets the app's

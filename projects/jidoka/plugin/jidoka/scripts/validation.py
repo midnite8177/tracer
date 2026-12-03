@@ -39,8 +39,8 @@ did not fail. A suite that times out runs no spec.
 A red result ends the pass through pass_ledger.py, so the next pass starts
 with a test cleanup and a tidy again. A red suite files one task in the epic, with the failing commands and the end of
 their output, the track simple and the area of the first failing command's
-app. A red spec files one task in the epic for each failing spec, which names the spec, with the end of its output,
-the track simple and the spec's app. The scheduler then opens its lap, and the next pass begins.
+app. A red spec files one task in the epic for each failing spec, whose description names the spec and holds the end of
+its output, with a whole title that names the app, the track simple and the spec's app. The scheduler then opens its lap, and the next pass begins.
 
 A caller that runs more checks after a green suite asks `run_suite` to keep the
 validation worktree, and records its own verdict through `record` instead of
@@ -67,7 +67,7 @@ from epic_branch import required_head
 from epic_task import NewTask, file_task
 from lap_record import SIMPLE_TRACK
 from pass_support import MAIN_BRANCH, PassError, move_epic_branch, park_epic, worktree_at
-from report_text import shortened_title, tail_of
+from report_text import tail_of
 from worktrees import remove_worktree
 from full_suite import CommandRun
 from settings_reader import HandRunGroup, Settings
@@ -202,9 +202,11 @@ def spec_failure_description(failed: TimedSpecRun) -> str:
 
 
 def file_spec_failure(epic: str, failed: TimedSpecRun, main_tree: Path) -> str:
-    """Files the task that names the failing spec, with the track and area the scheduler needs to open its lap."""
-    task = NewTask(shortened_title(f"Make the spec pass: {failed.name}"), spec_failure_description(failed), failed.app,
-                   SIMPLE_TRACK)
+    """Files the task for the failing spec, with the track and area the scheduler needs to open its lap. Its title holds
+    no spec name, which may be long, because the title of an epic's task becomes a commit subject, so the description
+    names the spec."""
+    task = NewTask(f"Make a failing acceptance spec of the {failed.app} app pass", spec_failure_description(failed),
+                   failed.app, SIMPLE_TRACK)
     return file_task(epic, task, None, env_as_factory(), main_tree)
 
 
@@ -212,8 +214,10 @@ def run_suite(epic: str, branch: str, settings: Settings, home: Path, main_tree:
     """Validates the epic branch merged with main, moves the branch there, and records nothing.
 
     The acceptance specs are planned before the suite, so that settings which cannot run them refuse at once, and run
-    after it, only when every command passed. The worktree stays, cut again at the merged head, when `keep_when_green`
-    is set and the suite and the specs passed.
+    after the suite, only when every command passed. The specs that the spec_list of an app the epic touches prints in
+    the worktree join the plan once the worktree exists, before the suite runs, and a spec_list that fails refuses
+    then. The worktree stays, cut again at the merged head, when `keep_when_green` is set and the suite and the specs
+    passed.
     """
     commands = settings.full_suite()
     hand_run = list(settings.hand_run())
@@ -221,6 +225,7 @@ def run_suite(epic: str, branch: str, settings: Settings, home: Path, main_tree:
     epic_head = required_head(branch, main_tree, ValidationError)
     worktree, merged_head = validation_merge.merged_worktree(epic, epic_head, main_tree)
     try:
+        spec_jobs = validation_specs.with_listed_specs(spec_jobs, settings, worktree)
         runs = full_suite.run_commands(commands, worktree, sys.stderr, sys.stderr)
         spec_run = NO_SPECS
         if all(each.passed for each in runs):

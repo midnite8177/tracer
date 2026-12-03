@@ -282,7 +282,9 @@ _Avoid_: Fixer, repair agent, cleanup worker
 **Validation**:
 The last stage of a pass: the full test suite with every acceptance spec,
 the epic's holdouts and every standing holdout, run on the epic branch.
-The specs run after the suite passes, side by side on the slots that no
+The specs are the ones the epic records and, for an app whose repo settings
+give a command that lists its specs, every spec that command prints. They
+run after the suite passes, side by side on the slots that no
 other running epic needs for its first lap, never more at once than those
 slots and each on a slot of its own, and validation records how many ran and
 how long the run took beside the suite's figures. A failing spec files a task in the epic that names it.

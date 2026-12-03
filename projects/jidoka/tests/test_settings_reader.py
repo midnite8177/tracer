@@ -29,12 +29,13 @@ def stored_app(**changes) -> dict:
 class AppsOfTests(unittest.TestCase):
     def test_gives_every_field_of_an_app_the_settings_hold(self):
         group = {"name": "slow", "exclusion": "-m slow", "command": "pytest -m slow", "reason": "it takes minutes"}
-        settings = {"apps": [stored_app(hand_run=[group])]}
+        settings = {"apps": [stored_app(hand_run=[group], spec_list="pytest specs --collect-only -q")]}
 
         self.assertEqual(
             [App(name="tool", kind="program", build="make", run="./tool", test="pytest", test_full="-q",
                  test_target="-k", way_in="run tool", acceptance="specs",
-                 spec_command="pytest specs", spec_target="-k <spec>", spec_seconds_limit=12.5,
+                 spec_command="pytest specs", spec_target="-k <spec>", spec_list="pytest specs --collect-only -q",
+                 spec_seconds_limit=12.5,
                  suite_seconds_limit=3600.0,
                  hand_run=(HandRun(name="slow", exclusion="-m slow", command="pytest -m slow",
                                    reason="it takes minutes"),))],
@@ -48,8 +49,8 @@ class AppsOfTests(unittest.TestCase):
 
         self.assertEqual(
             [App(name="tool", kind="program", build=None, run=None, test=None, test_full=None, test_target=None,
-                 way_in=None, acceptance=None, spec_command=None, spec_target=None, spec_seconds_limit=None,
-                 suite_seconds_limit=None, hand_run=())],
+                 way_in=None, acceptance=None, spec_command=None, spec_target=None, spec_list=None,
+                 spec_seconds_limit=None, suite_seconds_limit=None, hand_run=())],
             apps_of(settings))
 
     def test_reads_what_an_app_holds_wrongly_as_what_it_lacks(self):
@@ -60,12 +61,12 @@ class AppsOfTests(unittest.TestCase):
 
         self.assertEqual(
             [App(name="5", kind=None, build=None, run=None, test=None, test_full=None, test_target=None,
-                 way_in=None, acceptance=None, spec_command=None, spec_target=None, spec_seconds_limit=None,
-                 suite_seconds_limit=None,
+                 way_in=None, acceptance=None, spec_command=None, spec_target=None, spec_list=None,
+                 spec_seconds_limit=None, suite_seconds_limit=None,
                  hand_run=(HandRun(name="slow", exclusion="5", command="", reason=""),)),
              App(name="", kind=None, build=None, run=None, test=None, test_full=None, test_target=None,
-                 way_in=None, acceptance=None, spec_command=None, spec_target=None, spec_seconds_limit=None,
-                 suite_seconds_limit=None, hand_run=())],
+                 way_in=None, acceptance=None, spec_command=None, spec_target=None, spec_list=None,
+                 spec_seconds_limit=None, suite_seconds_limit=None, hand_run=())],
             apps_of(settings))
 
     def test_keeps_the_order_of_the_apps_and_leaves_out_an_entry_that_is_not_an_object(self):
@@ -247,6 +248,14 @@ class ProblemsInTests(unittest.TestCase):
 
         self.assertEqual([f"app 'tool' has hand_run groups but no test command; {NO_TESTS}"],
                          problems_of_entry(test=None, test_target=None, test_full=None, hand_run=[group]))
+
+    def test_says_a_spec_list_needs_a_spec_command_and_must_be_a_command(self):
+        self.assertEqual([], problems_of_entry(spec_list="pytest specs --collect-only -q"))
+        self.assertEqual(["app 'tool' has a spec_list but no spec_command",
+                          "app 'tool' has a spec_target but no spec_command"],
+                         problems_of_entry(spec_command=None, spec_list="pytest specs --collect-only -q"))
+        self.assertEqual(["app 'tool' has a spec_list that is neither a command nor null"],
+                         problems_of_entry(spec_list=5))
 
     def test_says_what_is_wrong_with_the_spec_command_and_spec_target_together(self):
         self.assertEqual(["app 'tool' has a spec_command but no acceptance folder",

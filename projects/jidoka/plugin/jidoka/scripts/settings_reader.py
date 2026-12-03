@@ -95,7 +95,8 @@ class HandRunGroup:
 class App:
     """One app of the repo as the stored settings hold it. A field is None when the app has none of it, and
     hand_run is empty when every test of the app runs in the full suite. spec_command runs every acceptance spec of
-    the app, and spec_target follows it to run one, with one <...> placeholder for the spec's name. spec_seconds_limit
+    the app, and spec_target follows it to run one, with one <...> placeholder for the spec's name. spec_list prints
+    the name of each spec the app holds, one to a line, which spec_command cannot do. spec_seconds_limit
     is how many seconds a validation's run of the app's specs may take before acceptance shows the slowest specs and
     a design finding names the protocol driver. suite_seconds_limit is how many seconds a run of the app's full-suite
     command may take before validation ends it and reports it timed out; None means the default."""
@@ -110,6 +111,7 @@ class App:
     acceptance: str | None
     spec_command: str | None
     spec_target: str | None
+    spec_list: str | None
     spec_seconds_limit: float | None
     suite_seconds_limit: float | None
     hand_run: tuple[HandRun, ...]
@@ -274,7 +276,7 @@ def app_command_fields(app: App) -> list[tuple[str, str | None]]:
     """The fields of an app that hold command words, each with its key."""
     return [("build", app.build), ("run", app.run), ("test", app.test), ("test_full", app.test_full),
             ("test_target", app.test_target), ("spec_command", app.spec_command),
-            ("spec_target", app.spec_target)]
+            ("spec_target", app.spec_target), ("spec_list", app.spec_list)]
 
 
 def is_plain_repo_path(word: str) -> bool:
@@ -613,12 +615,14 @@ def test_commands_problems(label: str, app: dict, found: dict[str, list[str]]) -
 
 
 def spec_problems(label: str, app: dict, found: dict[str, list[str]]) -> list[str]:
-    """The problems of spec_command and spec_target together, once each holds text or null. Both may be left out,
-    which means null; an app may have an acceptance folder and no spec_command, and a run of its specs refuses it."""
-    if found["spec_command"] or found["spec_target"]:
+    """The problems of spec_command, spec_target and spec_list together, once each holds text or null. Each may be left
+    out, which means null; an app may have an acceptance folder and no spec_command, and a run of its specs refuses it."""
+    if found["spec_command"] or found["spec_target"] or found["spec_list"]:
         return []
     command, target = app.get("spec_command"), app.get("spec_target")
     problems = []
+    if app.get("spec_list") is not None and command is None:
+        problems.append(f"{label} has a spec_list but no spec_command")
     if command is not None and app.get("acceptance") is None:
         problems.append(f"{label} has a spec_command but no acceptance folder")
     if command is not None and target is None:
@@ -824,6 +828,7 @@ APP_KEYS: dict[str, AppKey] = {
     "acceptance": AppKey(acceptance_problems, None, text_of),
     "spec_command": AppKey(spec_command_problems, None, text_of),
     "spec_target": AppKey(spec_target_problems, None, text_of),
+    "spec_list": AppKey(spec_command_problems, None, text_of),
     "spec_seconds_limit": AppKey(seconds_limit_problems, None, limit_of),
     "suite_seconds_limit": AppKey(seconds_limit_problems, None, limit_of),
     "test": AppKey(given_text_or_null("the app has no test command", "text"), None, text_of),

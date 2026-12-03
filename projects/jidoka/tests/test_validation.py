@@ -141,8 +141,11 @@ class ValidationCase(test_scheduler.SchedulerCase):
             self.assertEqual(0, done.returncode, done.stderr)
             printed = json.loads(done.stdout)
 
+    def build_done_before_the_tidy(self, epic: str, task: str) -> dict:
+        return super().build_done(epic, task)
+
     def build_done(self, epic: str, task: str) -> dict:
-        return self.settle_tidy_and_review(super().build_done(epic, task))
+        return self.settle_tidy_and_review(self.build_done_before_the_tidy(epic, task))
 
     def validation_runs_of(self, epic: str) -> list[str]:
         log = self.runs / f"validation-{epic}.log"
@@ -825,6 +828,15 @@ print("Ran 1 tests in 0.4s\\n")
 print("FAILED (failures=1)" if broken else "OK")
 sys.exit(1 if broken else 0)
 """
+SPEC_LISTER = """\
+import sys
+from pathlib import Path
+listed = Path(sys.argv[1]) / "listed.txt"
+if not listed.exists():
+    print("no list of specs", file=sys.stderr)
+    sys.exit(1)
+print(listed.read_text(encoding="utf-8"), end="")
+"""
 ADDS = "A shopper adds an item to the basket"
 PAYS = "A shopper pays by card and the till prints a receipt"
 REFUNDS = "A shopper refunds a card payment"
@@ -864,6 +876,25 @@ class ValidationSpecsCase(ValidationCase):
                 shutil.rmtree(leftover)
             else:
                 leftover.unlink()
+
+    def refusal_after_the_build(self, epic: str, task: str) -> subprocess.CompletedProcess:
+        """Finishes the task's build, then reports the tidy worker and every review lane done until a report is
+        refused; returns that report."""
+        printed = self.build_done_before_the_tidy(epic, task)
+        while True:
+            stages = {each["action"] for each in printed["actions"]}
+            if "tidy" in stages:
+                done = self.launch(test_scheduler.SCHEDULER, "report-tidy", printed["epic"])
+            elif "review" in stages:
+                for action in printed["actions"]:
+                    if action["action"] == "review":
+                        Path(action["report"]).write_text("[]", encoding="utf-8")
+                done = self.launch(test_scheduler.SCHEDULER, "report-review", printed["epic"])
+            else:
+                self.fail("validation was never refused")
+            if done.returncode != 0:
+                return done
+            printed = json.loads(done.stdout)
 
     def epic_with_specs_made_pass_by_a_closed_task(self, specs: list[str]) -> tuple[str, str]:
         """An epic with a closed task that makes the specs pass and one task whose build is done but for the last
@@ -993,30 +1024,87 @@ class ValidationRunsTheSpecsTests(ValidationSpecsCase):
         self.assertEqual(sorted([ADDS, PAYS]), self.specs_run())
 
 
-class ValidationPlansTheSpecsBeforeTheSuiteTests(ValidationSpecsCase):
-    def refusal_after(self, printed: dict) -> subprocess.CompletedProcess:
-        """Reports the tidy worker and every review lane done until a report is refused; returns that report."""
-        while True:
-            stages = {each["action"] for each in printed["actions"]}
-            if "tidy" in stages:
-                done = self.launch(test_scheduler.SCHEDULER, "report-tidy", printed["epic"])
-            elif "review" in stages:
-                for action in printed["actions"]:
-                    if action["action"] == "review":
-                        Path(action["report"]).write_text("[]", encoding="utf-8")
-                done = self.launch(test_scheduler.SCHEDULER, "report-review", printed["epic"])
-            else:
-                self.fail("validation was never refused")
-            if done.returncode != 0:
-                return done
-            printed = json.loads(done.stdout)
+class ValidationRunsEverySpecTheAppListsTests(ValidationSpecsCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        lister = cls.root / "speclist.py"
+        lister.write_text(SPEC_LISTER, encoding="utf-8")
+        cls.listing_shop = {**cls.shop, "spec_list": f'"{sys.executable}" "{lister}" "{cls.spec_runs}"'}
 
+    def setUp(self):
+        super().setUp()
+        self.write_settings({"apps": [self.listing_shop]})
+        self.addCleanup(self.write_settings, {"apps": [self.shop]})
+
+    def list_specs(self, *names: str) -> None:
+        (self.spec_runs / "listed.txt").write_text("".join(f"{name}\n" for name in names), encoding="utf-8")
+
+    def test_validation_runs_every_spec_the_app_lists_as_well_as_the_epics_own(self):
+        epic, task = self.epic_with_specs_made_pass_by_a_closed_task([ADDS])
+        self.list_specs(*SPECS)
+
+        printed = self.build_done(epic, task)
+
+        self.assertEqual(("pass", sorted(SPECS)), (printed["validation"]["result"], self.specs_run()))
+        self.assertEqual(4, self.metadata(epic)["validation.specs"])
+
+    def test_validation_runs_a_spec_that_the_app_lists_and_the_epic_records_once(self):
+        epic, task = self.epic_with_specs_made_pass_by_a_closed_task([ADDS, PAYS])
+        self.list_specs(PAYS, REFUNDS, ADDS)
+
+        self.build_done(epic, task)
+
+        self.assertEqual(sorted([ADDS, PAYS, REFUNDS]), self.specs_run())
+
+    def test_a_listed_spec_that_the_epic_breaks_files_a_task_and_keeps_the_epic_off_the_gate(self):
+        epic, task = self.epic_with_specs_made_pass_by_a_closed_task([ADDS])
+        self.list_specs(*SPECS)
+        self.fail_specs(VOIDS)
+
+        printed = self.build_done(epic, task)
+
+        filed = self.shown(printed["validation"]["filed"])
+        self.assertEqual("fail", printed["validation"]["result"])
+        self.assertIn(VOIDS, filed["description"])
+        self.assertNotIn("human", self.shown(epic).get("labels") or [])
+
+    def test_validation_lists_no_spec_of_an_app_that_the_epic_records_no_spec_under(self):
+        epic, task = self.epic_with_specs_made_pass_by_a_closed_task([ADDS])
+        self.list_specs(*SPECS)
+        failing_list = f'"{sys.executable}" -c "import sys; sys.exit(3)"'
+        untouched = {**self.listing_shop, "name": "billing", "spec_list": failing_list}
+        self.write_settings({"apps": [self.listing_shop, untouched]})
+
+        printed = self.build_done(epic, task)
+
+        self.assertEqual(("pass", sorted(SPECS)), (printed["validation"]["result"], self.specs_run()))
+
+    def test_a_list_command_that_fails_refuses_validation_before_any_spec_runs(self):
+        epic, task = self.epic_with_specs_made_pass_by_a_closed_task([ADDS])
+
+        done = self.refusal_after_the_build(epic, task)
+
+        self.assertIn("no list of specs", done.stderr)
+        self.assertEqual([], self.specs_run())
+
+    def test_a_list_command_that_prints_no_spec_refuses_validation(self):
+        epic, task = self.epic_with_specs_made_pass_by_a_closed_task([ADDS])
+        self.list_specs()
+
+        done = self.refusal_after_the_build(epic, task)
+
+        self.assertIn("lists no spec", done.stderr)
+        self.assertEqual([], self.specs_run())
+
+
+class ValidationPlansTheSpecsBeforeTheSuiteTests(ValidationSpecsCase):
     def test_a_spec_that_the_settings_cannot_run_refuses_validation_before_its_suite_runs(self):
         epic, task = self.epic_with_specs_made_pass_by_a_closed_task(SPECS)
         self.write_settings({"apps": [{**self.shop, "spec_command": None, "spec_target": None}]})
         self.addCleanup(self.write_settings, {"apps": [self.shop]})
 
-        done = self.refusal_after(test_scheduler.SchedulerCase.build_done(self, epic, task))
+        done = self.refusal_after_the_build(epic, task)
 
         self.assertIn("no spec command", done.stderr)
         self.assertEqual(([], []), (self.validation_runs_of(epic), self.specs_run()))
@@ -1033,7 +1121,7 @@ class ValidationFailingSpecTests(ValidationSpecsCase):
         filed = self.shown(action["task"])
         self.assertEqual(("fail", action["task"]), (printed["validation"]["result"], printed["validation"]["filed"]))
         self.assertEqual(epic, filed["parent"])
-        self.assertIn(PAYS, filed["title"])
+        self.assertEqual("Make a failing acceptance spec of the shop app pass", filed["title"])
         self.assertIn(PAYS, filed["description"])
         self.assertIn(f"FAIL: {PAYS}", filed["description"])
         self.assertEqual("shop", action["area"])
