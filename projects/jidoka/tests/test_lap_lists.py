@@ -217,7 +217,7 @@ class LapListsTests(test_scheduler.SchedulerCase):
 
         self.assertEqual([], calls_naming(printed, "notes.txt") + calls_naming(printed, "link.sh"))
 
-    def test_a_script_the_epic_added_keeps_its_entries_whatever_the_worktree_holds_because_the_lap_mod_reads_the_file_at_each_call(
+    def test_a_script_the_epic_added_keeps_its_entries_whatever_the_worktree_holds_because_each_guard_reads_the_file_at_each_call(
             self):
         lap = self.open_one_lap()
         self.epic_adds_text(lap, "tools/seed.sh", "#!/bin/sh\n", executable=True)

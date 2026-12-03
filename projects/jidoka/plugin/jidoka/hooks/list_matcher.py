@@ -54,15 +54,33 @@ def texts_of(value: object) -> list[str]:
     return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
 
 
+def holding_of(value: object) -> dict | None:
+    """The holding `value` names, or None when it is no path with an epic branch."""
+    if not isinstance(value, dict):
+        return None
+    branch, path = value.get("branch"), value.get("path")
+    if isinstance(branch, str) and branch != "" and isinstance(path, str) and path != "":
+        return {"branch": branch, "path": path}
+    return None
+
+
 def grant_of(item: object) -> dict | None:
-    """The entry an object holds, or None when it is of no shape the lists know."""
+    """The entry an object holds, or None when it holds text or an object of no shape the lists know. An entry that
+    names a holding of a shape the lists do not know is left out, because it would otherwise hold with no file
+    behind it."""
     if not isinstance(item, dict) or not isinstance(item.get("command"), str):
         return None
     command, then, refusing = item["command"], item.get("then"), item.get("refusing")
+    held: dict = {}
+    if "holding" in item:
+        holding = holding_of(item["holding"])
+        if holding is None:
+            return None
+        held = {"holding": holding}
     if then in ("nothing", "paths"):
-        return {"command": command, "then": then}
+        return {"command": command, "then": then, **held}
     if then == "words" and isinstance(refusing, list) and len(texts_of(refusing)) == len(refusing):
-        return {"command": command, "then": then, "refusing": texts_of(refusing)}
+        return {"command": command, "then": then, "refusing": texts_of(refusing), **held}
     return None
 
 

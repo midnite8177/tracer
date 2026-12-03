@@ -101,6 +101,7 @@ class ProfileGuardTests(unittest.TestCase):
                 places = {"worktree": str(folder), "outside": str(outside), "tool": tool_of(case)["name"]}
                 for link, target in case.get("links", {}).items():
                     self.link(Path(placed(link, places)), Path(placed(target, places)))
+                self.put_files_beside_the_epic_branch(folder, case.get("files", {}))
 
                 done = self.guard(self.shared_call(folder, case, places))
 
@@ -108,6 +109,53 @@ class ProfileGuardTests(unittest.TestCase):
                 if "reason" in expected:
                     expected = {**expected, "reason": placed(expected["reason"], places)}
                 self.assert_answers(expected, done)
+
+    def put_files_beside_the_epic_branch(self, folder: Path, files: dict) -> None:
+        """Makes `folder` a git repo whose epic branch holds the table's epic files, once, then leaves the folder
+        holding exactly `files`: each epic file written as the case says, or missing when the case does not name it."""
+        epic = CASES["epic"]
+        if not (folder / ".git").exists():
+            fixture.init_repo(folder)
+            for path, text in epic["files"].items():
+                (folder / path).parent.mkdir(parents=True, exist_ok=True)
+                (folder / path).write_text(text, encoding="utf-8")
+            fixture.run(["git", "add", "--", *epic["files"]], folder)
+            fixture.run(["git", "commit", "-q", "-m", "epic files"], folder)
+            fixture.run(["git", "branch", epic["branch"]], folder)
+        for path in epic["files"]:
+            (folder / path).unlink(missing_ok=True)
+        for path, text in files.items():
+            (folder / path).parent.mkdir(parents=True, exist_ok=True)
+            (folder / path).write_text(text, encoding="utf-8")
+
+    def test_a_relative_call_to_an_epic_added_script_from_a_subfolder_is_allowed_only_for_the_file_it_names(self):
+        folder = self.root / "subfolder-repo" / ".worktrees" / "lap-t1"
+        folder.mkdir(parents=True)
+        fixture.write_guard_record_of(self.home, folder, "lap", CASES["commands"], CASES["barred"])
+        self.put_files_beside_the_epic_branch(folder, CASES["epic"]["files"])
+        (folder / "tools" / "tools").mkdir()
+        (folder / "tools" / "tools" / "seed.sh").write_text("echo another file\n", encoding="utf-8")
+
+        self.assert_answers({"decision": "allow"}, self.guard(self.payload(folder, "sh tools/seed.sh")))
+        for call in ("sh tools/seed.sh", "sh seed.sh", "sh ../tools/seed.sh"):
+            with self.subTest(call=call):
+                self.assert_answers(
+                    {"decision": "deny", "reason": f"jidoka: `{call}` is off jidoka's lists for lap workers. Find "
+                     "another way, or park the task with a question that names this call."},
+                    self.guard(self.payload(folder / "tools", call)))
+
+    def test_a_call_to_an_epic_added_script_by_the_worktree_path_is_allowed_from_a_subfolder_while_the_copy_matches(self):
+        folder = self.root / "absolute-repo" / ".worktrees" / "lap-t1"
+        folder.mkdir(parents=True)
+        record = CASES["commands"] + [{"command": f"sh {folder}/tools/seed.sh", "then": "words", "refusing": [],
+                                       "holding": {"branch": CASES["epic"]["branch"], "path": "tools/seed.sh"}}]
+        fixture.write_guard_record_of(self.home, folder, "lap", record, CASES["barred"])
+        self.put_files_beside_the_epic_branch(folder, CASES["epic"]["files"])
+        call = f"sh {folder}/tools/seed.sh"
+
+        self.assert_answers({"decision": "allow"}, self.guard(self.payload(folder / "tools", call)))
+        (folder / "tools" / "seed.sh").write_text("echo edited\n", encoding="utf-8")
+        self.assertEqual("deny", json.loads(self.guard(self.payload(folder / "tools", call)).stdout)["decision"])
 
     def link(self, link: Path, target: Path) -> None:
         if not link.is_symlink():

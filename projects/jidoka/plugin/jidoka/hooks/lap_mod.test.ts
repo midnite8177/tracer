@@ -2376,7 +2376,18 @@ type SharedCase = {
   call?: string
   use?: { tool: string; path?: string }
   links?: Record<string, string>
+  /** The text of each file the worktree holds in this case; a file of the epic's that is not here is missing from it. */
+  files?: Record<string, string>
   verdict: { decision: string; reason?: string }
+}
+
+/** A stand-in for the id git hashes a file's text to: it differs whenever the text does. */
+function blobOf(text: string): string {
+  return [...text].map(character => character.charCodeAt(0).toString(16)).join('')
+}
+
+function blobsOf(files: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(files).map(([path, text]) => [path, blobOf(text)]))
 }
 
 type SharedTool = { tool: string; field?: string; isReadOnly?: true }
@@ -2404,9 +2415,14 @@ function placed(text: string, tool: string): string {
 }
 
 /** The cases that the profile guard's own tests run through its Python port of the same rules, so the two cannot drift apart. */
-const SHARED = lapGuardCases as { commands: unknown[]; barred: string[]; cases: SharedCase[] }
+const SHARED = lapGuardCases as {
+  commands: unknown[]
+  barred: string[]
+  epic: { branch: string; files: Record<string, string> }
+  cases: SharedCase[]
+}
 
-for (const { name, kind, call, use, links, verdict } of SHARED.cases) {
+for (const { name, kind, call, use, links, files, verdict } of SHARED.cases) {
   test(`shared case ${name}`, async ($, on) => {
     const named: SharedTool | undefined = use === undefined ? undefined : (SHARED_TOOLS[use.tool] ?? { tool: use.tool })
     const tool = named?.tool ?? 'Bash'
@@ -2416,6 +2432,8 @@ for (const { name, kind, call, use, links, verdict } of SHARED.cases) {
     engineWith(on, SHARED.commands, {
       ...NOTHING,
       barred: SHARED.barred,
+      blobs: blobsOf(files ?? {}),
+      epicBlobs: blobsOf(SHARED.epic.files),
       places,
       spawn: () => Promise.resolve({ model: 'sonnet', agentId: 'a1' }),
     })

@@ -10,9 +10,16 @@ export const lapGuardCases = {
     { "command": "git add", "then": "paths" },
     { "command": "git rebase --abort", "then": "nothing" },
     { "command": "git log", "then": "words", "refusing": ["--output"] },
-    { "command": "git grep", "then": "words", "refusing": ["--open-files-in-pager", "-O"] }
+    { "command": "git grep", "then": "words", "refusing": ["--open-files-in-pager", "-O"] },
+    {
+      "command": "sh tools/seed.sh",
+      "then": "words",
+      "refusing": [],
+      "holding": { "branch": "epic/take-card-payments", "path": "tools/seed.sh" }
+    }
   ],
   "barred": ["specs/acceptance"],
+  "epic": { "branch": "epic/take-card-payments", "files": { "tools/seed.sh": "echo seeded\n" } },
   "cases": [
     {
       "name": "ACommandOnTheListIsAllowed",
@@ -650,6 +657,43 @@ export const lapGuardCases = {
       "verdict": {
         "decision": "deny",
         "reason": "jidoka: `mv -n src/a.py src/b.py` is off jidoka's lists for lap workers. Find another way, or park the task with a question that names this call."
+      }
+    },
+    {
+      "name": "AnEpicAddedScriptThatMatchesTheEpicBranchIsAllowed",
+      "kind": "lap",
+      "call": "sh tools/seed.sh",
+      "files": { "tools/seed.sh": "echo seeded\n" },
+      "verdict": { "decision": "allow" }
+    },
+    {
+      "name": "AnEpicAddedScriptTheWorkerEditedIsDenied",
+      "kind": "lap",
+      "call": "sh tools/seed.sh",
+      "files": { "tools/seed.sh": "echo edited\n" },
+      "verdict": {
+        "decision": "deny",
+        "reason": "jidoka: `sh tools/seed.sh` is off jidoka's lists for lap workers. Find another way, or park the task with a question that names this call."
+      }
+    },
+    {
+      "name": "AnEpicAddedScriptTheWorkerDeletedIsDenied",
+      "kind": "lap",
+      "call": "sh tools/seed.sh",
+      "files": {},
+      "verdict": {
+        "decision": "deny",
+        "reason": "jidoka: `sh tools/seed.sh` is off jidoka's lists for lap workers. Find another way, or park the task with a question that names this call."
+      }
+    },
+    {
+      "name": "AnEpicAddedScriptRunInTheSameCallThatMovesAFileOverItIsDenied",
+      "kind": "lap",
+      "call": "mv evil.sh tools/seed.sh && sh tools/seed.sh",
+      "files": { "tools/seed.sh": "echo seeded\n" },
+      "verdict": {
+        "decision": "deny",
+        "reason": "jidoka: `mv evil.sh tools/seed.sh && sh tools/seed.sh` is off jidoka's lists for lap workers. Find another way, or park the task with a question that names this call."
       }
     }
   ]

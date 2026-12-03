@@ -16,12 +16,10 @@ JSON list. The kind is the lap mod's kind of worker:
          itself when it is executable, and through `sh` and `bash` for `.sh`,
          `bash` for `.bash`, `python3` and `python` for `.py`. Each such call
          is an object entry with `holding`, `{"branch", "path"}`: the lap mod
-         allows it only while the worktree's file at that path is a regular
-         file inside the worktree whose bytes, hashed with no filter, are the
-         blob the epic branch holds at that path at that moment, which it asks
-         of git at every call. Only this printed list holds them: the guard
-         record's list leaves them out, because the profile guard reads no
-         file at a call. A pass's test
+         and the profile guard allow it only while the worktree's file at that
+         path is a regular file inside the worktree whose bytes, hashed with
+         no filter, are the blob the epic branch holds at that path at that
+         moment, which each asks of git at every call. A pass's test
          cleanup, tidy, review or fix worker runs in a folder under the
          main checkout's .worktrees named for its stage and its epic. There
          the epic is the one the folder names, and there is no merge grant;
@@ -128,7 +126,7 @@ class Holding(TypedDict):
 class HeldGrant(RefusingGrant):
     """A `words` entry that holds only while the worktree's file at `holding.path` is the copy `holding.branch` holds
     now. The list is printed when the lap starts, and a worker can edit the file, or the epic branch can change it,
-    afterwards, so the lap mod asks again at each call."""
+    afterwards, so each guard asks again at each call."""
     holding: Holding
 
 
@@ -217,7 +215,7 @@ def script_calls(path: str, mode: str, worktree: Path) -> list[str]:
     """The calls that run one added file by its path in the worktree, spelled from the worktree, with `./` and by the
     worktree's absolute path: the file itself when it is executable, and through each interpreter its extension names.
     A link and a path that starts with `-` give none. Whether the worktree's file is a regular file inside the
-    worktree and the epic branch's copy is the lap mod's to ask at each call."""
+    worktree and the epic branch's copy is for each guard to ask at each call."""
     if mode == LINK_MODE or path.startswith("-"):
         return []
     programs = ([""] if mode == EXECUTABLE_MODE else []) + [
@@ -229,7 +227,7 @@ def script_calls(path: str, mode: str, worktree: Path) -> list[str]:
 
 def epic_scripts(epic_branch: str, worktree: Path, main_tree: Path) -> list[HeldGrant]:
     """The calls that run a script the epic branch added, by its path in the worktree, each held to the epic branch's
-    copy of the file; none when the epic has no branch. The lap mod reads the file again at each call, so a script the
+    copy of the file; none when the epic has no branch. Each guard reads the file again at each call, so a script the
     worker has changed, or the epic branch has, is judged there."""
     if not epic_branch:
         return []
@@ -286,26 +284,13 @@ def pass_looks(worktree: Path, main_tree: Path) -> list[Grant]:
     return looks() if pass_epic(worktree, main_tree) else []
 
 
-def listed_and_held(worktree: Path, home: Path, main_tree: Path) -> tuple[list[str | Grant], list[HeldGrant]]:
-    """The lap worker's list, and apart from it the calls that hold only while a file is the epic branch's copy."""
+def lap_list(worktree: Path, home: Path, main_tree: Path) -> list[str | Grant]:
+    """The list a lap worker is held to, the same for the lap mod and for the profile guard's record: the commands, then
+    the held calls to the scripts the epic added, which each guard asks git about at every call."""
     repo = part_or("the repo settings' commands", [], lambda: repo_part(home, main_tree))
     built_in = part_or("the built-in list", [], lambda: settings_reader.built_in_commands(home))
     epic = part_or("the epic's commands", NO_EPIC_PART, lambda: epic_part(worktree, main_tree))
-    listed = [*repo, *pass_looks(worktree, main_tree), *epic.granted, *searches(), *built_in, *epic.extra]
-    return listed, epic.scripts
-
-
-def lap_list(worktree: Path, home: Path, main_tree: Path) -> list[str | Grant]:
-    """The lap worker's list for a guard that reads no file at a call, which is the profile guard's record: the calls to
-    the scripts the epic added are left out, because only a guard that asks git about the file at each call can hold
-    them."""
-    return listed_and_held(worktree, home, main_tree)[0]
-
-
-def printed_lap_list(worktree: Path, home: Path, main_tree: Path) -> list[str | Grant]:
-    """The list the lap mod holds a lap worker to: `lap_list`, then the held calls to the scripts the epic added."""
-    listed, held = listed_and_held(worktree, home, main_tree)
-    return [*listed, *held]
+    return [*repo, *pass_looks(worktree, main_tree), *epic.granted, *searches(), *built_in, *epic.extra, *epic.scripts]
 
 
 def check_scripts() -> list[str]:
@@ -329,7 +314,7 @@ def main(argv: list[str]) -> int:
         main_tree = settings_reader.main_worktree(Path.cwd(), COMMAND_TIMEOUT_SECONDS)
         home = settings_reader.jidoka_home(args.jidoka_home)
         if args.kind == LAP:
-            printed = printed_lap_list(Path.cwd(), home, main_tree)
+            printed = lap_list(Path.cwd(), home, main_tree)
         else:
             printed = check_list(settings_reader.read_settings(home, main_tree))
     except PART_ERRORS as error:

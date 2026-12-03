@@ -6,14 +6,17 @@ Antigravity session. Antigravity sends the call as JSON on stdin: a `toolCall` w
 the `cwd` the call runs in and the `workspacePaths` of the session. The hook acts only when `cwd` or one of the
 workspace paths is inside a worktree that has a guard record (lap_guard_record.py), and prints nothing everywhere
 else, because an empty answer, `{}` or `null`, would deny the call. It never runs a script to learn the rules; the
-record holds the lists and the acceptance folders, so it answers well inside the host's timeout.
+record holds the lists and the acceptance folders, so it answers well inside the host's timeout. Only a call that names
+a script the epic added makes it run git, twice.
 
 Inside a lap the hook answers `{"decision": "allow"}` or a deny with its reason, in the lap mod's words:
 
 - `run_command` is judged as the lap mod judges a Bash call: by the lists, with the same list matcher and the same
   splitting of the command into simple commands, and, for a lap worker, by the rules for a delete, a new folder and a
   move, which must name paths that really land inside the worktree and outside every acceptance folder. A command that
-  cannot be split, and a call whose `CommandLine` is missing or is not text, are denied.
+  cannot be split, and a call whose `CommandLine` is missing or is not text, are denied. A call to a script the epic
+  added is on the list only while the script it spells, read against the call's folder, lands on the worktree's file
+  and that file is the epic branch's copy, which the hook asks git at the call.
 - `write_file` and `edit_file` must name an absolute `Path`, and `notebook_edit` an absolute `NotebookPath`, that really
   lands inside the worktree, links followed, and outside every acceptance folder the lap may not write in.
 - `read_file` is allowed.
@@ -28,6 +31,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import stat
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,8 +45,9 @@ sys.path.insert(0, str(PLUGIN / "scripts"))
 import lap_guard_record  # noqa: E402
 from delete_paths import changes_folder, deleted_paths, is_delete, placed_paths  # noqa: E402
 from list_matcher import are_listed, entries_of, split_into_simple_commands  # noqa: E402
-from path_placement import is_absolute, is_really_beneath, is_really_beneath_ignoring_case, spelled  # noqa: E402
-from shell_words import ReadCommand, read_commands  # noqa: E402
+from path_placement import (is_absolute, is_really_beneath, is_really_beneath_ignoring_case, real_location,  # noqa: E402
+                            spelled)
+from shell_words import ReadCommand, read_commands, simple_commands  # noqa: E402
 
 ANTIGRAVITY = "antigravity"
 RUN_COMMAND = "run_command"
@@ -48,6 +55,7 @@ READ_FILE = "read_file"
 WRITE_PATH_FIELDS = {"write_file": "Path", "edit_file": "Path", "notebook_edit": "NotebookPath"}
 STARTS_WORKERS = {"invoke_subagent", "define_subagent"}
 ASKS_LIVE = "ask_question"
+GIT_TIMEOUT_SECONDS = 10
 
 WAY_OUT = {
     lap_guard_record.LAP: ("lap workers", "park the task with a question that names this call"),
@@ -164,9 +172,78 @@ def behind_assignments(part: ReadCommand) -> list[str]:
     return part.words[part.assignments:]
 
 
-def unlisted_refusal(record: lap_guard_record.GuardRecord, others: list[ReadCommand]) -> str | None:
-    """Why the lists refuse a command of `others`, none of which reads paths; None when each is on a list."""
-    entries = split_into_simple_commands(entries_of(record.commands))
+def holds_the_epic_copy(worktree: str, holding: dict) -> bool:
+    """Whether the worktree's file at the holding's path is a regular file that really lies inside the worktree and
+    whose bytes, hashed with no filter as the interpreter reads them, are the blob the holding's epic branch holds at
+    that path now, so a call that runs it runs what the epic branch holds and not what the worker wrote in its place.
+    A file that is missing, a link, one git cannot hash, or one the branch no longer holds is not held."""
+    branch, path = holding["branch"], holding["path"]
+    file = f"{worktree.rstrip('/')}/{path}"
+    try:
+        if not stat.S_ISREG(os.lstat(file).st_mode) or not is_really_beneath(file, worktree, worktree):
+            return False
+        epic = git_output(worktree, ["rev-parse", "--verify", f"refs/heads/{branch}:{path}"])
+        hashed = git_output(worktree, ["hash-object", "--no-filters", "--", path])
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return epic is not None and hashed is not None and epic == hashed
+
+
+def git_output(worktree: str, arguments: list[str]) -> str | None:
+    """What git prints for `arguments` in the worktree, trimmed and never empty; None when git fails."""
+    done = subprocess.run(["git", *arguments], cwd=worktree, capture_output=True, text=True, encoding="utf-8",
+                          timeout=GIT_TIMEOUT_SECONDS, check=False)
+    printed = done.stdout.strip()
+    return printed if done.returncode == 0 and printed != "" else None
+
+
+def changes_paths(parts: list[ReadCommand]) -> bool:
+    """Whether a part moves or deletes paths or changes the folder, any of which can make a relative spelling name
+    another file than the one it names when the call starts."""
+    return any(changes_folder(behind_assignments(part)) or is_delete(behind_assignments(part))
+               or placed_paths(behind_assignments(part)) is not None
+               for part in parts)
+
+
+def names_the_held_file(worktree: str, entry: dict, holding: dict, base: str) -> bool:
+    """Whether the script the entry's call spells, its last word, read against `base`, the folder the call runs in,
+    really lands on the worktree's file at the holding's path, so that `sh tools/seed.sh` run from a subfolder, where it
+    names another file, is not held to the epic branch's copy of the file at the worktree's path."""
+    parsed = simple_commands(entry["command"])
+    if parsed is None or len(parsed) != 1 or not parsed[0]:
+        return False
+    named = real_location(parsed[0][-1], base)
+    return named is not None and named == real_location(holding["path"], worktree)
+
+
+def standing_entries(record: lap_guard_record.GuardRecord, command: str, changes: bool, base: str) -> list:
+    """The record's entries as they stand for `command`, run in `base`: an entry that holds a file stays only while the
+    script it spells lands on the worktree's file at the holding's path and that file is still the epic branch's copy,
+    which is asked of git for each file `command` names. A script is listed when the lap starts, and the worker can
+    edit it before it runs it. When `command` also moves or deletes paths or changes folder, the file it names may be
+    put in place, or read from another folder, before the script runs, so no entry that holds a file it names
+    stands."""
+    asked: dict[tuple[str, str], bool] = {}
+    standing = []
+    for entry in entries_of(record.commands):
+        holding = entry.get("holding") if isinstance(entry, dict) else None
+        if holding is None:
+            standing.append(entry)
+            continue
+        if changes or holding["path"] not in command or not names_the_held_file(record.worktree, entry, holding, base):
+            continue
+        key = (holding["branch"], holding["path"])
+        if key not in asked:
+            asked[key] = holds_the_epic_copy(record.worktree, holding)
+        if asked[key]:
+            standing.append(entry)
+    return standing
+
+
+def unlisted_refusal(record: lap_guard_record.GuardRecord, others: list[ReadCommand], standing: list) -> str | None:
+    """Why the lists refuse a command of `others`, none of which reads paths, when `standing` is the record's entries as
+    they stand for the call; None when each is on a list."""
+    entries = split_into_simple_commands(standing)
     unlisted = next((part for part in others if not are_listed([part.words], entries)), None)
     if unlisted is None:
         return None
@@ -199,7 +276,7 @@ def refusal_of(record: lap_guard_record.GuardRecord, command: str, base: str) ->
             refusal = place_refusal(record, placed.leaving, placed.arriving, base)
         if refusal is not None:
             return refusal
-    return unlisted_refusal(record, others)
+    return unlisted_refusal(record, others, standing_entries(record, command, changes_paths(parts), base))
 
 
 def barred_denial(call: str, barred: Refusal) -> dict:

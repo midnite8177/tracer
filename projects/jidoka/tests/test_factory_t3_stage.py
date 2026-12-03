@@ -411,6 +411,22 @@ class StartingEachStageTests(T3StageCase):
         self.assertIn({"command": f"git rebase {branch}", "then": "nothing"}, held.commands)
         self.assertIn({"command": "git -c core.editor=true rebase --continue", "then": "nothing"}, held.commands)
 
+    def test_the_guard_record_holds_each_call_to_a_script_the_epic_added_to_the_epic_branchs_copy_of_it(self):
+        branch = self.metadata(self.epic)["factory.branch"]
+        tree = self.root / "epic-tree"
+        fixture.run(["git", "worktree", "add", "-q", str(tree), branch], self.repo)
+        (tree / "tools").mkdir()
+        (tree / "tools" / "seed.sh").write_text("echo seeded\n", encoding="utf-8")
+        fixture.git_commit_all(tree, "Add tools/seed.sh")
+        fixture.run(["git", "worktree", "remove", "--force", str(tree)], self.repo)
+        fixture.run(["git", "merge", "-q", branch], Path(self.worktree))
+
+        self.started()
+
+        held = [entry for entry in self.guard().commands if isinstance(entry, dict) and "holding" in entry]
+        self.assertIn("sh tools/seed.sh", [entry["command"] for entry in held])
+        self.assertEqual([{"branch": branch, "path": "tools/seed.sh"}] * len(held), [entry["holding"] for entry in held])
+
     def test_the_guard_record_of_a_stage_before_the_merge_holds_no_merge_grant(self):
         for stage in ("research", "build", "spec-check"):
             with self.subTest(stage=stage):
