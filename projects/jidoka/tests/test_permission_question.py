@@ -364,6 +364,44 @@ class PermissionSituationTests(PermissionCase):
         self.assertEqual(0, done.returncode, done.stderr)
         self.assertIn("The worker tried to delete /tmp/a.txt with rm.", self.question_text(task))
 
+    PATH_DENIALS = [
+        ("mv -f src/Old.cs /tmp/Old.cs", "mv", "placed-outside-worktree",
+         "The worker tried to move src/Old.cs to /tmp/Old.cs with mv. Workers may make folders and move files only "
+         "inside their worktree, so the task stopped."),
+        ("mkdir -p /tmp/x /tmp/y", "mkdir", "placed-outside-worktree",
+         "The worker tried to make folders at /tmp/x /tmp/y with mkdir. Workers may make folders and move files only "
+         "inside their worktree, so the task stopped."),
+        ("git mv src/a.cs src/b.cs ../other", "git mv", "placed-outside-worktree",
+         "The worker tried to move src/a.cs src/b.cs to ../other with git mv. Workers may make folders and move "
+         "files only inside their worktree, so the task stopped."),
+        ("mkdir -p specs/new", "mkdir", "inside-acceptance-folder",
+         "The worker tried to make folders at specs/new with mkdir. Only the spec task's lap may change anything "
+         "inside an acceptance folder, so the task stopped."),
+        ("rm -r specs/Card.feature", "rm", "inside-acceptance-folder",
+         "The worker tried to delete specs/Card.feature with rm. Only the spec task's lap may change anything "
+         "inside an acceptance folder, so the task stopped."),
+        ("mv -f specs archived-specs", "mv", "holds-acceptance-folder",
+         "The worker tried to move specs to archived-specs with mv. Only the spec task's lap may move or delete a "
+         "folder that holds an acceptance folder, so the task stopped."),
+        ("mv -f src/a.cs src/b.cs", "mv", "acceptance-folders-unread",
+         "The worker tried to move src/a.cs to src/b.cs with mv. Jidoka could not read which acceptance folders "
+         "workers may not change, so the task stopped."),
+    ]
+
+    def test_a_folder_or_move_denial_says_its_rule_and_the_paths_it_judged_on_the_page_and_in_the_comment(self):
+        for call, pattern, cause, said in self.PATH_DENIALS:
+            with self.subTest(call=call, cause=cause):
+                _, task = self.new_task()
+
+                done = self.ask(task, call=call, pattern=pattern, cause=cause)
+
+                self.assertEqual(0, done.returncode, done.stderr)
+                page = unescape(next(path for path in (self.home / "pages").rglob("*.html")
+                                     if task in path.read_text(encoding="utf-8")).read_text(encoding="utf-8"))
+                self.assertIn(said, page)
+                self.assertIn(said, self.question_text(task))
+                self.assertNotIn(f"Workers may not run {pattern}", page)
+
     def test_a_report_with_no_cause_or_an_unknown_one_is_refused_and_parks_nothing(self):
         _, task = self.new_task()
         no_cause = report()

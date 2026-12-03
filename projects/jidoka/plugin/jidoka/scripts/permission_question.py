@@ -29,8 +29,12 @@ PERMISSION_LISTS = (EPIC_LIST, REPO_LIST, BUILT_IN_LIST)
 PERMISSION_ANSWERS = (*PERMISSION_LISTS, NO_LIST)
 LIST_WORD = re.compile(rf"^\W*({'|'.join(re.escape(name) for name in PERMISSION_LISTS)})(?![\w-])", re.IGNORECASE)
 OFF_LISTS, OUTSIDE_WORKTREE, UNREADABLE_DELETE = "off-lists", "outside-worktree", "unreadable-delete"
-CAUSES = (OFF_LISTS, OUTSIDE_WORKTREE, UNREADABLE_DELETE)
-DELETE_CAUSES = (OUTSIDE_WORKTREE, UNREADABLE_DELETE)
+PLACED_OUTSIDE_WORKTREE = "placed-outside-worktree"
+INSIDE_ACCEPTANCE_FOLDER, HOLDS_ACCEPTANCE_FOLDER = "inside-acceptance-folder", "holds-acceptance-folder"
+ACCEPTANCE_FOLDERS_UNREAD = "acceptance-folders-unread"
+CAUSES = (OFF_LISTS, OUTSIDE_WORKTREE, UNREADABLE_DELETE, PLACED_OUTSIDE_WORKTREE, INSIDE_ACCEPTANCE_FOLDER,
+          HOLDS_ACCEPTANCE_FOLDER, ACCEPTANCE_FOLDERS_UNREAD)
+PATH_CAUSES = tuple(cause for cause in CAUSES if cause != OFF_LISTS)
 SITUATION_LABEL = "What happened"
 SHELL_SYNTAX = re.compile(r"[;&|<>`\n]|\$\(")
 
@@ -120,6 +124,10 @@ def rule_of(denied: Denied) -> str:
         OFF_LISTS: f"workers may not run {denied.denial.pattern}",
         OUTSIDE_WORKTREE: "workers may delete only inside their worktree",
         UNREADABLE_DELETE: "workers may delete only paths they name one by one inside their worktree",
+        PLACED_OUTSIDE_WORKTREE: "workers may make folders and move files only inside their worktree",
+        INSIDE_ACCEPTANCE_FOLDER: "only the spec task's lap may change anything inside an acceptance folder",
+        HOLDS_ACCEPTANCE_FOLDER: "only the spec task's lap may move or delete a folder that holds an acceptance folder",
+        ACCEPTANCE_FOLDERS_UNREAD: "jidoka could not read which acceptance folders workers may not change",
     }
     return rules_by_cause[denied.cause]
 
@@ -142,10 +150,28 @@ def targets_of(denial: Denial) -> list[str]:
     return targets
 
 
+def attempt_on_paths(denied: Denied) -> str | None:
+    """What the worker tried to do to the paths the lap mod judged, named by the command the pattern ends in; None
+    when the cause judges no paths, the call names none, or the command is not one that deletes, makes folders or
+    moves."""
+    targets = targets_of(denied.denial) if denied.cause in PATH_CAUSES else []
+    command = shlex.split(denied.denial.pattern)[-1]
+    if not targets:
+        return None
+    if command == "rm":
+        what = f"delete {' '.join(targets)}"
+    elif command == "mkdir":
+        what = f"make folders at {' '.join(targets)}"
+    elif command == "mv":
+        what = f"move {' '.join(targets[:-1])} to {targets[-1]}" if len(targets) > 1 else f"move {targets[0]}"
+    else:
+        return None
+    return f"{what} with {denied.denial.pattern}"
+
+
 def situation(denied: Denied, attempt_without_paths: str) -> str:
     """What the worker tried and the rule that stopped it, so the task stopped, in plain words."""
-    targets = targets_of(denied.denial) if denied.cause in DELETE_CAUSES else []
-    attempt = f"delete {' '.join(targets)} with {denied.denial.pattern}" if targets else attempt_without_paths
+    attempt = attempt_on_paths(denied) or attempt_without_paths
     rule = rule_of(denied)
     return f"The worker tried to {attempt}. {rule[0].upper()}{rule[1:]}, so the task stopped."
 

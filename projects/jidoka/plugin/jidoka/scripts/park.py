@@ -43,9 +43,12 @@ report adds three keys:
            words appear in the call.
   cause    why the lap mod denied it, as the denial says: `outside-worktree`
            when a delete lands outside the worktree, `unreadable-delete` when
-           a delete's paths cannot be told, and `off-lists` for any other
-           denial, a new folder or a move outside the worktree or in or over
-           an acceptance folder included.
+           a delete's paths cannot be told, `placed-outside-worktree` when a
+           new folder or a move lands outside the worktree,
+           `inside-acceptance-folder` or `holds-acceptance-folder` when a
+           path is inside an acceptance folder or holds one,
+           `acceptance-folders-unread` when the acceptance folders could not
+           be read, and `off-lists` when the call is off the lists.
 Its options are exactly the three lists, `epic` (the epic's factory rules),
 `repo` (the repo settings' worker commands) and `built-in` (the built-in
 list's additions on this machine), and `none`, which changes no list.

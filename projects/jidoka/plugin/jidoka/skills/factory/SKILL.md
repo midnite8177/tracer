@@ -364,11 +364,14 @@ the printed route, native Sonnet, with the prompt of a native batch.
      other way round. Its report adds `call`, the denied call as the
      denial printed it, `pattern`, the command prefix that would allow
      it: one simple command whose words appear in `call`, and `cause`, why
-     the lap mod denied it: `outside-worktree` when the denial says the call
-     deletes outside the worktree, `unreadable-delete` when it says the
-     delete's paths cannot be told, and `off-lists` for any other denial: the
-     call is off jidoka's lists, or it makes a folder or moves a file outside
-     the worktree or in or over an acceptance folder. Its report needs no `question`,
+     the lap mod denied it, by the words of the denial: `outside-worktree`
+     when the call deletes outside the worktree, `unreadable-delete` when the
+     delete's paths cannot be told, `placed-outside-worktree` when it makes a
+     folder or moves a file outside the worktree, `inside-acceptance-folder`
+     when a path is inside an acceptance folder, `holds-acceptance-folder`
+     when a path holds one, `acceptance-folders-unread` when jidoka could not
+     read which acceptance folders the lap may not write in, and `off-lists`
+     when the call is off jidoka's lists. Its report needs no `question`,
      because the scheduler writes "May lap workers run <pattern>?" itself.
      Its `options` are exactly `epic` (the epic's factory rules), `repo`
      (the repo's list), `built-in` (the built-in list, for every repo on

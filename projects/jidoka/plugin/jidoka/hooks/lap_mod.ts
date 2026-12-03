@@ -213,10 +213,11 @@ type Barred = 'acceptance-folders-unread' | { acceptanceFolder: string; relation
 
 /**
  * Why a Bash call is refused. `refused` words each one, and a lap worker reads
- * that wording to pick the `cause` of its permission question, which is not
- * this type: only a delete outside the worktree has the cause
- * `outside-worktree`, and the cause of any other denial but `unreadable-delete`
- * is `off-lists`.
+ * that wording to pick the `cause` of its permission question, one for each
+ * member of this type, as permission_question.py names them: a delete outside
+ * the worktree is `outside-worktree`, a barred path is `inside-acceptance-folder`,
+ * `holds-acceptance-folder` or `acceptance-folders-unread`, and the other
+ * three keep their own names.
  */
 type Refusal = 'off-lists' | 'outside-worktree' | 'unreadable-delete' | 'placed-outside-worktree' | Barred
 
