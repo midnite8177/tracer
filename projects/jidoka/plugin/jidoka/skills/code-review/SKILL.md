@@ -30,8 +30,8 @@ and a confidence:
 
 Write the lane's findings to the report as a JSON list of `{"file", "line",
 "title", "note", "size", "confidence"}`, where `title` is the smell or rule
-and `note` says what it looks like here and the fix. A finding tied to no line, such as one about a commit subject,
-has `line` 0. A finding about a comment that the diff deletes, such as a deleted
+and `note` says what it looks like here and the fix. A finding tied to no line has `line` 0. A finding tied to no
+file, such as one about commit subjects, has `file` null and `line` 0; a Design lane finding always names a file. A finding about a comment that the diff deletes, such as a deleted
 Intent comment, also holds `"deleted"`, the comment's exact text as the diff's
 removed lines show it, without the diff's `-` marks, so the fix worker can put it back.
 The `line` is where the comment stood in the new file, or the nearest line of the code it explained. Write `[]` when the lane

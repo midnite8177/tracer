@@ -50,8 +50,14 @@ def parsed_report(path: Path, what: str, error: type[Exception]) -> object:
         raise error(f"{what} is not JSON: {cause}") from cause
 
 
-def place_of(file: str, line: int | None) -> str:
-    """The place a finding names: the file, and the line after a colon when it has one."""
+EPIC_AS_A_WHOLE = "the epic as a whole"
+
+
+def place_of(file: str | None, line: int | None) -> str:
+    """The place a finding names: the file, and the line after a colon when it has one, or the epic as a whole for a
+    finding tied to no file."""
+    if file is None:
+        return EPIC_AS_A_WHOLE
     return file if line is None else f"{file}:{line}"
 
 
@@ -70,18 +76,21 @@ def line_and_note(value: object, note: str) -> tuple[int | None, str]:
                   "finding has no line.)")
 
 
-def located_texts(value: object, where: str, shape: str) -> tuple[dict[str, str], int | None]:
+def located_texts(value: object, where: str, shape: str, file_needed: bool) -> tuple[dict[str, str], int | None]:
     """The file, title and note, trimmed, and the line of one finding in a report; the line is None for a finding tied
     to no line.
 
     `where` names the finding in a refusal, and `shape` lists the fields its object must hold. A finding that lacks
-    a file, title or note raises ReportError.
+    a title or note raises ReportError. So does one that lacks a file when `file_needed`; otherwise a finding with no
+    file, such as one about commit subjects, has no "file" in the texts.
     """
     if not isinstance(value, dict):
         raise ReportError(f"{where} must be an object with {shape}")
     texts = {}
     for field in TEXT_FIELDS:
         text = value.get(field)
+        if field == "file" and not file_needed and (text is None or (isinstance(text, str) and not text.strip())):
+            continue
         if not isinstance(text, str) or not text.strip():
             raise ReportError(f"{where} must name its {field}")
         texts[field] = text.strip()

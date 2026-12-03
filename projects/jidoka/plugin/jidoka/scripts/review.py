@@ -56,7 +56,7 @@ from epic_branch import required_head
 from epic_task import file_outside
 from pass_support import (MAIN_BRANCH, Committed, Narrowed, PassError, Stage, StageToRun, accepts_any_change, epic_files,
                           every_file, keep_every_file, worktree_at)
-from report_text import ReportError, listed_report, located_texts, place_of
+from report_text import ReportError, listed_report, located_texts, place_of, shortened_title
 from settings_reader import Settings
 from worktrees import remove_worktree, stage_worktree
 
@@ -94,10 +94,10 @@ FIX_STAGE = Stage(name="fix", action=FIX_ACTION, prefix=FIX_PREFIX, state_key=No
 
 @dataclass(frozen=True)
 class Finding:
-    """One thing a review lane found at a line of a file, with how much work its fix is and how sure the lane is. A
+    """One thing a review lane found at a line of a file, or in the epic as a whole when `file` is None, with how much work its fix is and how sure the lane is. A
     finding about a comment the diff deleted carries that text in `deleted`, so the fix worker can put it back."""
     lane: str
-    file: str
+    file: str | None
     line: int | None
     title: str
     note: str
@@ -198,7 +198,8 @@ class FixToRun:
 
 def finding_of(lane: str, value: object, where: str) -> Finding:
     try:
-        texts, line = located_texts(value, where, "a file, line, title, note, size and confidence")
+        texts, line = located_texts(value, where, "a file, line, title, note, size and confidence",
+                                    lane == DESIGN)
     except ReportError as error:
         raise ReviewError(str(error)) from error
     size = value.get("size")
@@ -207,7 +208,7 @@ def finding_of(lane: str, value: object, where: str) -> Finding:
     confidence = value.get("confidence")
     if confidence not in CONFIDENCES:
         raise ReviewError(f"the confidence of {where} must be one of {', '.join(CONFIDENCES)}, not {confidence!r}")
-    return Finding(lane, texts["file"], line, texts["title"], texts["note"], size, confidence,
+    return Finding(lane, texts.get("file"), line, texts["title"], texts["note"], size, confidence,
                    deleted_text(value.get("deleted"), where))
 
 
@@ -336,17 +337,19 @@ def fix_to_run(epic: str, shown: dict, branch: str, settings: Settings, home: Pa
 
 
 def task_title(finding: Finding) -> str:
+    if finding.file is None:
+        return shortened_title(finding.title)
     return design_findings.Problem(finding.file, finding.line, finding.title, finding.note).bead_title
 
 
 def task_description(epic: str, finding: Finding) -> str:
+    subject = "The epic" if finding.file is None else f"The code in {finding.file}"
     return "\n".join(["## What", "",
                       f"The {finding.lane} lane of the review of the epic {epic} found this at "
                       f"{finding.place}, and sized it large, with {finding.confidence} confidence, so it "
                       "was filed outside the epic:", "", f"{finding.title}: {finding.note}", "",
-                      "## Demo", "", f"The code in {finding.file} no longer has this problem, and the tests that "
-                      "reach it pass.", "", "## Seams", "", f"The code in {finding.file}, through the tests that "
-                      "reach it."])
+                      "## Demo", "", f"{subject} no longer has this problem, and the tests that reach it pass.", "",
+                      "## Seams", "", f"{subject}, through the tests that reach it."])
 
 
 def file_large(epic: str, large: list[Finding], main_tree: Path) -> list[str]:
@@ -356,7 +359,7 @@ def file_large(epic: str, large: list[Finding], main_tree: Path) -> list[str]:
     others = [file_outside(task_title(each), task_description(epic, each), epic, [], main_tree)
               for each in large if each.lane != DESIGN]
     problems = [design_findings.Problem(each.file, each.line, each.title, each.note)
-                for each in large if each.lane == DESIGN]
+                for each in large if each.lane == DESIGN and each.file is not None]
     return others + [each.bead for each in design_findings.settle(epic, problems, main_tree)]
 
 

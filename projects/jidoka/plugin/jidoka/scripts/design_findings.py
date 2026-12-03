@@ -108,7 +108,7 @@ class OpenFinding:
 
 
 def problem_of(value: object, number: int) -> Problem:
-    texts, line = located_texts(value, f"finding {number} of the report", "a file, line, title and note")
+    texts, line = located_texts(value, f"finding {number} of the report", "a file, line, title and note", True)
     return Problem(texts["file"], line, texts["title"], texts["note"])
 
 

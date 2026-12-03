@@ -171,6 +171,32 @@ class FixWorkerTests(ReviewCase):
 
         self.assertEqual([None], [each["line"] for each in self.fix_action_of(moved)["findings"]])
 
+    def test_a_finding_that_names_no_file_reaches_the_fix_worker_as_a_finding_about_the_epic(self):
+        epic, printed = self.finish_epic_at_the_review()
+        about_two_commit_subjects = {key: value for key, value in finding("Subjects repeat", "small", "high").items()
+                                     if key not in ("file", "line")}
+
+        moved = self.reviewed(printed, {"comments": [about_two_commit_subjects]})
+
+        self.assertEqual([(None, None)],
+                         [(each["file"], each["line"]) for each in self.fix_action_of(moved)["findings"]])
+
+    def test_a_large_finding_that_names_no_file_is_filed_outside_the_epic(self):
+        epic, printed = self.finish_epic_at_the_review()
+        large = {**finding("Subjects repeat", "large", "high"), "file": ""}
+
+        moved = self.reviewed(printed, {"comments": [large]})
+
+        self.assertEqual(1, len(moved["review"]["filed"]))
+
+    def test_a_design_finding_that_names_no_file_is_refused_and_nothing_is_written(self):
+        epic, printed = self.finish_epic_at_the_review()
+        self.write_lanes(printed, {"design": [{**finding("Shallow module", "large", "high"), "file": ""}]})
+
+        done = self.report_review(epic)
+
+        self.assertEqual(1, done.returncode)
+
     def test_a_finding_about_a_deleted_comment_reaches_the_fix_worker_with_the_deleted_text(self):
         epic, printed = self.finish_epic_at_the_review()
         why = "// the inner join drops rows with no till on purpose"
