@@ -67,7 +67,9 @@ def prompt_of(lane: Lane, epic: dict, plugin: Path, no_writes: str, outside_work
         "",
         "End your reply with a JSON list and nothing after it: one object for each finding, with the keys \"file\", "
         f"\"line\", \"title\", \"note\", \"size\" ({', '.join(review.SIZES)}) and \"confidence\" "
-        f"({', '.join(review.CONFIDENCES)}). Write [] when you find nothing."])
+        f"({', '.join(review.CONFIDENCES)}). A finding sized {review.LARGE} also holds \"demo\", the visible behavior "
+        "that shows its fix is done, and \"seams\", where that behavior is observed, with no file path in either. "
+        "Write [] when you find nothing."])
 
 
 def record(home: Path, main_tree: Path, epic: str, route: routes.Route, harness: str, tokens: Tokens, seconds: int,

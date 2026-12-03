@@ -348,6 +348,61 @@ class LargeFindingTests(ReviewCase):
         self.assertEqual([], self.lap_actions(moved))
         self.assertEqual("pass", moved["validation"]["result"])
 
+    def large_with(self, **words: str) -> str:
+        epic, printed = self.finish_epic_at_the_review()
+        moved = self.reviewed(printed, {"spec": [{**self.LARGE["spec"][0], **words}]})
+        [task] = moved["review"]["filed"]
+        return task
+
+    def texts_of(self, task: str) -> list[str]:
+        return [str(each["text"]) for each in self.comments(task)]
+
+    def test_a_large_finding_with_a_demo_and_seams_is_filed_with_them_and_without_needs_triage(self):
+        task = self.large_with(demo="A till total of 0 prints no receipt line.",
+                               seams="The receipt printer, through its print call.")
+
+        shown = self.shown(task)
+        self.assertIn("## Demo\n\nA till total of 0 prints no receipt line.", shown["description"])
+        self.assertIn("## Seams\n\nThe receipt printer, through its print call.", shown["description"])
+        self.assertNotIn("needs-triage", shown.get("labels") or [])
+
+    def test_a_large_finding_without_a_demo_or_seams_is_filed_labeled_needs_triage_with_no_stock_demo(self):
+        task = self.large_with()
+
+        shown = self.shown(task)
+        self.assertIn("needs-triage", shown["labels"])
+        self.assertNotIn("## Demo", shown["description"])
+        self.assertNotIn("no longer has this problem", shown["description"])
+
+    def test_a_large_finding_with_a_demo_but_no_seams_is_labeled_needs_triage(self):
+        task = self.large_with(demo="A till total of 0 prints no receipt line.")
+
+        self.assertIn("needs-triage", self.shown(task)["labels"])
+
+    def test_a_large_findings_description_holds_no_file_path_and_a_found_at_comment_names_the_place(self):
+        task = self.large_with()
+
+        self.assertNotIn(BUILT_FILE, self.shown(task)["description"])
+        self.assertIn(f"found at: {BUILT_FILE}:1", self.texts_of(task))
+        self.assertEqual([], [text for text in self.texts_of(task) if text.startswith("research brief:")])
+
+    def test_a_large_findings_note_that_names_its_file_is_filed_without_the_path_and_keeps_its_meaning(self):
+        task = self.large_with(note=f"Move the rounding rule out of {BUILT_FILE}")
+
+        description = self.shown(task)["description"]
+        self.assertNotIn(BUILT_FILE, description)
+        self.assertIn("Move the rounding rule out of the file the found-at comment names", description)
+
+    def test_a_large_finding_that_names_no_file_gets_no_found_at_comment(self):
+        task = self.large_with(file="")
+
+        self.assertEqual([], [text for text in self.texts_of(task) if text.startswith("found at:")])
+
+    def test_a_demo_that_is_not_text_counts_as_missing_and_the_report_is_not_refused(self):
+        task = self.large_with(demo=5, seams=["x"])
+
+        self.assertIn("needs-triage", self.shown(task)["labels"])
+
     def test_an_epic_whose_first_review_sizes_a_finding_large_goes_on_to_validation_after_the_fix(self):
         epic, printed = self.finish_epic_at_the_review()
         moved = self.reviewed(printed, {"comments": [finding("Echo", "small", "high")], **self.LARGE})

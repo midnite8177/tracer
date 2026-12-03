@@ -51,6 +51,7 @@ import sys
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
+import discovered
 import ledger
 import lap_record
 import routes
@@ -178,9 +179,7 @@ def prompt_of(batch: TidyBatch, docs: list[str], diff: str, plugin: Path) -> str
         "never re-wrap a line or a paragraph, and change a line only to delete a comment or to reword prose that the "
         "skills call for.",
         "",
-        f"List the work you find outside those files in {batch.scratch / 'discovered.json'}, a JSON list of objects "
-        "with \"title\", \"description\" and \"placement\", where placement is \"epic\" when acceptance would reject "
-        "the epic without the work and \"outside\" otherwise. File no bead.",
+        discovered.tidy_request(batch.scratch / discovered.DISCOVERED_REPORT),
         "",
         "End your reply with {\"outcome\": \"done\"}, or {\"outcome\": \"failed\", \"why\": \"<one line>\"}, and "
         "nothing after it."])

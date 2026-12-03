@@ -115,6 +115,8 @@ OUT_OF_SCOPE_SECTION = re.compile(r"^#{1,6}[ \t]*Out[ \t]+of[ \t]+Scope[ \t]*:?[
                                   re.MULTILINE | re.DOTALL | re.IGNORECASE)
 OUT_OF_SCOPE_LINE = re.compile(r"\bOut[ \t]+of[ \t]+scope(?:\*\*)?[ \t]*:(?:\*\*)?[ \t]*\S", re.IGNORECASE)
 SPEC_TASK_REASON = "it is the spec task, whose lap alone changes the code beneath the acceptance specs"
+STOCK_DEMO = re.compile(r"The (?:epic|code in .+?) no longer has this problem, and the tests that reach it pass\.?")
+STOCK_SEAMS = re.compile(r"The (?:epic|code in .+?), through the tests that reach it\.?")
 SEAM_BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 PUBLIC_API = re.compile(r"\bpublic[ \t]+(?:APIs?|types?|interfaces?|members?|class(?:es)?|methods?)\b",
                         re.IGNORECASE)
@@ -134,12 +136,19 @@ def section_of(description: str, name: str) -> str:
     return found.group(1).strip() if found else ""
 
 
+def written_section_of(task: Task, name: str, stock: re.Pattern[str]) -> str:
+    """The text of the section, or an empty string when it has none or holds only the stock line that names a file or
+    the epic, which a person has not written or agreed to."""
+    text = section_of(task.description, name)
+    return "" if stock.fullmatch(text) else text
+
+
 def seams_of(task: Task) -> str:
-    return section_of(task.description, "Seams")
+    return written_section_of(task, "Seams", STOCK_SEAMS)
 
 
 def demo_of(task: Task) -> str:
-    return section_of(task.description, "Demo")
+    return written_section_of(task, "Demo", STOCK_DEMO)
 
 
 def missing_of(task: Task) -> list[str]:

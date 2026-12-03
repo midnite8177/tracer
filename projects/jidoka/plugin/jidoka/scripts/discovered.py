@@ -5,14 +5,21 @@ bead. A stage that found work ends with a discovered-work report, the JSON
 file `discovered.json` in its worktree's scratch folder: a list of findings,
 each with
   title        the new bead's title.
-  description  what was seen and where.
+  description  what was seen, with no file path in it.
   placement    where it goes: `blocks`, `epic` or `outside`.
+  demo         optional, read for an `outside` finding: the Demo line of the task the finding becomes, the visible
+               behavior that shows the work is done.
+  seams        optional, read for an `outside` finding: the Seams line, where that behavior is observed.
+  place        optional, read for an `outside` finding: the file and line, or the folder, where the work was seen. It
+               becomes a `found at:` comment on the bead, never part of the description.
   task         optional, and only on a `blocks` finding: the id of a task the epic already holds that the lap's task
                cannot finish without. The lap's task then waits on that task and the finding files nothing.
 `blocks` is work inside the epic that the lap's task cannot finish without,
 so only a lap's report holds it.
 `epic` is work inside the epic that acceptance would reject the epic without.
-`outside` is everything else, and the new bead has no parent.
+`outside` is everything else, and the new bead has no parent. It holds the worker's Demo and Seams as sections of its
+description, and a finding that lacks one of them is still filed, labeled `needs-triage`; a report is never refused over
+a missing `demo`, `seams` or `place`.
 
 A lap's finding is linked discovered-from to the lap's task. A pass's
 finding inside the epic is the epic's child and has no other link, because
@@ -32,8 +39,8 @@ from pathlib import Path
 import lap_outcomes
 import lap_record
 from commands import BeadNotCreated, bd_list, env_as_factory, run
-from epic_task import NewTask, file_outside, file_task
-from report_text import parsed_report
+from epic_task import FoundWork, NewTask, file_found_outside, file_task
+from report_text import optional_text, parsed_report
 
 DISCOVERED_REPORT = "discovered.json"
 BLOCKED_PREFIX = "Blocked: "
@@ -41,6 +48,20 @@ BLOCKS = "blocks"
 EPIC = "epic"
 OUTSIDE = "outside"
 PLACEMENTS = (BLOCKS, EPIC, OUTSIDE)
+DEMO = "demo"
+SEAMS = "seams"
+PLACE = "place"
+
+
+def tidy_request(report: Path) -> str:
+    """What a tidy worker is told about the discovered-work report it writes at `report`: its shape, built from the
+    names this module reads, so a change to the report lands here and in no prompt. A tidy has no task to block, so
+    it is not offered `blocks`."""
+    return (f"List the work you find outside those files in {report}, a JSON list of objects with \"title\", "
+            f"\"description\" and \"placement\", where placement is \"{EPIC}\" when acceptance would reject the epic "
+            f"without the work and \"{OUTSIDE}\" otherwise. A finding placed \"{OUTSIDE}\" also holds \"{DEMO}\", the "
+            f"visible behavior that shows the work is done, \"{SEAMS}\", where that behavior is observed, and "
+            f"\"{PLACE}\", the file and line; the description holds no file path. File no bead.")
 
 
 class DiscoveryError(Exception):
@@ -50,11 +71,15 @@ class DiscoveryError(Exception):
 @dataclass(frozen=True)
 class Finding:
     """One piece of discovered work, and where it goes. `task` is the id of a task the epic already holds, for a
-    `blocks` finding that names one instead of asking for a new bead; None otherwise."""
+    `blocks` finding that names one instead of asking for a new bead; None otherwise. `demo`, `seams` and `place` are
+    the worker's optional words for a finding placed outside, None when it gave none."""
     title: str
     description: str
     placement: str
     task: str | None
+    demo: str | None
+    seams: str | None
+    place: str | None
 
 
 @dataclass(frozen=True)
@@ -80,7 +105,9 @@ def finding_of(value: object) -> Finding:
     if task is not None and placement != BLOCKS:
         raise DiscoveryError(f"a finding names a task only when its placement is {BLOCKS}, not {placement}")
     return Finding(text_of(value.get("title"), "the title of a finding"),
-                   text_of(value.get("description"), "the description of a finding"), placement, task)
+                   text_of(value.get("description"), "the description of a finding"), placement, task,
+                   optional_text(value.get(DEMO)), optional_text(value.get(SEAMS)),
+                   optional_text(value.get(PLACE)))
 
 
 def read_findings(scratch: Path) -> list[Finding]:
@@ -111,7 +138,8 @@ def file_finding(finding: Finding, found_in: str, area: str, epic: str, main_tre
             origin = None if found_in == epic else found_in
             task = NewTask(finding.title, finding.description, area, lap_record.SIMPLE_TRACK)
             return Filed(file_task(epic, task, origin, env_as_factory(), main_tree), finding)
-        return Filed(file_outside(finding.title, finding.description, found_in, [], main_tree), finding)
+        found = FoundWork(finding.title, finding.description, finding.demo, finding.seams, finding.place)
+        return Filed(file_found_outside(found, found_in, main_tree), finding)
     except BeadNotCreated as error:
         raise DiscoveryError(f"bd create did not print the new bead's id: {error.printed.strip()[:200]!r}") from error
 

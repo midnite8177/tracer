@@ -263,6 +263,10 @@ and a confidence (high, medium or low, a grade unlike a question's percent).
 A finding about a comment the diff deleted also carries the deleted text, so
 the fix worker can put it back; it goes to the fix worker whatever its size
 and confidence.
+A large finding of the Comments, Standards or Spec lane also carries the
+lane's own Demo and Seams lines for the task it becomes; one that lacks them is
+still filed, labeled needs-triage. A large Design finding goes to design
+findings, which keep neither line.
 Other findings of low confidence are never fixed and are listed at the
 acceptance gate; small and medium ones go to the fix worker; large ones become open
 tasks outside the epic, linked discovered-from to it, for a bench or a later
@@ -318,8 +322,11 @@ discovered-from to the task it was found in. A pass's finding inside the
 epic is the epic's child, which says where it came from; outside the epic it
 is linked discovered-from to the epic. A worker never files it: its stage
 ends with a discovered-work report in its scratch folder, and a script files
-it. A lap that cannot finish without its discovered task ends blocked, and
-the task waits on the new one.
+it. Work filed outside the epic carries the worker's own Demo and Seams and
+names its file in a found-at comment, not in its description; without a Demo or
+Seams it is filed labeled needs-triage and never refused. A lap that cannot
+finish without its discovered task ends blocked, and the task waits on the new
+one.
 _Avoid_: Side quest, follow-up, tech debt
 
 ### Asking the human

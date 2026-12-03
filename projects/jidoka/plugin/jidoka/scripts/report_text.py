@@ -27,6 +27,12 @@ def shortened_title(text: str) -> str:
     return text if len(text) <= TITLE_LIMIT else f"{text[:TITLE_LIMIT - 3].rstrip()}..."
 
 
+def optional_text(value: object) -> str | None:
+    """The trimmed text of an optional field of a finding, or None when the field is absent, blank or not text. A
+    report is never refused for such a field, so a value of the wrong shape counts as absent."""
+    return (value.strip() or None) if isinstance(value, str) else None
+
+
 def listed_report(path: Path, what: str, error: type[Exception]) -> list:
     """The JSON list in the report file. A file that is missing or is not JSON, or JSON that is not a list, raises the
     caller's error, worded around `what`, the words that name the report."""

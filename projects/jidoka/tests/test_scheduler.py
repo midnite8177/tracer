@@ -1843,6 +1843,57 @@ class DiscoveredWorkTests(SchedulerCase):
         self.assertNotIn("Sweep the till", self.children_of(lap.epic))
         self.assertNotIn("lap.area", self.metadata(outside))
 
+    def outside_with(self, title: str, **words: str) -> str:
+        lap = self.open_one_lap()
+        self.commit_in(lap.worktree, "card.txt", "built\n")
+        self.leave_findings(lap, {**self.finding(title, "outside"), **words})
+        self.build_done(lap.epic, lap.task)
+        return self.bead_titled(title)
+
+    def test_an_outside_finding_with_a_demo_and_seams_is_filed_with_them_and_without_needs_triage(self):
+        outside = self.outside_with("Sweep the till with a demo", demo="The till sweeps itself at close.",
+                                    seams="The close command.")
+
+        shown = self.shown(outside)
+        self.assertIn("## Demo\n\nThe till sweeps itself at close.", shown["description"])
+        self.assertIn("## Seams\n\nThe close command.", shown["description"])
+        self.assertNotIn("needs-triage", shown.get("labels") or [])
+
+    def test_an_outside_finding_without_a_demo_or_seams_is_filed_labeled_needs_triage(self):
+        outside = self.outside_with("Sweep the till with no demo")
+
+        shown = self.shown(outside)
+        self.assertIn("needs-triage", shown["labels"])
+        self.assertNotIn("## Demo", shown["description"])
+        self.assertIn("Seen while building the card: Sweep the till", shown["description"])
+
+    def test_an_outside_finding_with_a_place_gets_a_found_at_comment_that_names_it_and_no_research_brief(self):
+        outside = self.outside_with("Sweep the till with a place", place="card.txt:3")
+
+        texts = [str(each["text"]) for each in self.comments(outside)]
+        self.assertNotIn("card.txt", self.shown(outside)["description"])
+        self.assertIn("found at: card.txt:3", texts)
+        self.assertEqual([], [text for text in texts if text.startswith("research brief:")])
+
+    def test_an_outside_findings_description_that_names_its_place_keeps_its_meaning_without_the_path(self):
+        outside = self.outside_with("Sweep the till with a path", place="card.txt:3",
+                                    description="Move the rounding rule out of card.txt")
+
+        self.assertIn("Move the rounding rule out of the file the found-at comment names",
+                      self.shown(outside)["description"])
+        self.assertNotIn("card.txt", self.shown(outside)["description"])
+
+    def test_an_epic_finding_with_a_demo_is_filed_as_the_worker_wrote_it_and_without_needs_triage(self):
+        lap = self.open_one_lap()
+        self.commit_in(lap.worktree, "card.txt", "built\n")
+        self.leave_findings(lap, {**self.finding("Round the receipt total", "epic"), "demo": "Totals round."})
+
+        self.build_done(lap.epic, lap.task)
+
+        filed = self.children_of(lap.epic)["Round the receipt total"]
+        self.assertNotIn("needs-triage", self.shown(filed).get("labels") or [])
+        self.assertEqual("Seen while building the card: Round the receipt total", self.shown(filed)["description"])
+
     def test_a_finding_that_blocks_the_task_on_a_build_reported_done_files_nothing_and_counts_a_try(self):
         lap = self.open_one_lap()
         self.commit_in(lap.worktree, "card.txt", "built\n")

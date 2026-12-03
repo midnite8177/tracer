@@ -670,6 +670,38 @@ class HandoffTrackTests(HandoffCase):
 
         self.assertEqual(["demo", "seams"], row["missing"])
 
+    def test_a_task_whose_demo_and_seams_only_name_a_file_is_listed_as_missing_both(self):
+        epic, _ = self.new_epic()
+        task = self.task_described(epic, "## What\nA finding.\n\n## Demo\n\nThe code in src/till.py no longer has "
+                                         "this problem, and the tests that reach it pass.\n\n## Seams\n\n"
+                                         "The code in src/till.py, through the tests that reach it.\n")
+
+        row = self.checked_task(epic, task)
+
+        self.assertEqual((["demo", "seams"], "full", "no Seams line"), (row["missing"], row["track"], row["why"]))
+
+    def test_a_task_whose_demo_and_seams_only_name_a_file_with_a_space_in_its_path_is_listed_as_missing_both(self):
+        epic, _ = self.new_epic()
+        task = self.task_described(epic, "## Demo\n\nThe code in src/cash drawer.py no longer has this problem, and "
+                                         "the tests that reach it pass.\n\n## Seams\n\n"
+                                         "The code in src/cash drawer.py, through the tests that reach it.\n")
+
+        self.assertEqual(["demo", "seams"], self.checked_task(epic, task)["missing"])
+
+    def test_a_task_whose_demo_and_seams_only_name_the_epic_is_listed_as_missing_both(self):
+        epic, _ = self.new_epic()
+        task = self.task_described(epic, "## Demo\n\nThe epic no longer has this problem, and the tests that reach "
+                                         "it pass.\n\n## Seams\n\nThe epic, through the tests that reach it.\n")
+
+        self.assertEqual(["demo", "seams"], self.checked_task(epic, task)["missing"])
+
+    def test_a_demo_that_says_more_than_the_stock_line_is_not_listed_as_missing(self):
+        epic, _ = self.new_epic()
+        task = self.task_described(epic, "## Demo\n\nThe code in src/till.py no longer has this problem, and a card "
+                                         "sale prints a receipt.\n\n## Seams\n\nThe till's command line.\n")
+
+        self.assertEqual([], self.checked_task(epic, task)["missing"])
+
     def test_a_task_that_changes_a_public_api_is_never_proposed_on_the_simple_track(self):
         epic, _ = self.new_epic()
         task = self.task_described(epic, "## What\nAdd a public type, Receipt, to the library.\n\n## Demo\n"

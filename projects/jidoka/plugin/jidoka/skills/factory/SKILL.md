@@ -389,7 +389,12 @@ the printed route, native Sonnet, with the prompt of a native batch.
      list of objects with `title`, `description` and `placement`.
      `placement` is `epic` when acceptance would reject the epic without
      the work, and `outside` otherwise; work that is only nice to have is
-     no finding. A worker that cannot finish its task without the work lists
+     no finding. A finding placed `outside` also holds `demo`, the visible
+     behavior that shows the work is done, `seams`, where that behavior is
+     observed, and `place`, the file and line; the description holds no file
+     path. The scheduler files the bead with the Demo and Seams, and the
+     `place` in a `found at:` comment. A finding without `demo` or `seams`
+     is still filed, labeled `needs-triage`. A worker that cannot finish its task without the work lists
      it with `placement` `blocks`, and ends with
      `{"outcome": "blocked"}` instead of `done`. When a task the epic already
      holds is that work, the finding adds `task`, that task's id, and the
@@ -617,7 +622,8 @@ the printed route, native Sonnet, with the prompt of a native batch.
    those files in `discovered.json` in its action's `scratch` folder, a JSON
    list of objects with `title`, `description` and `placement`, where
    `placement` is `epic` when acceptance would reject the epic without the
-   work and `outside` otherwise. The tidy has no task to block, so the
+   work and `outside` otherwise. An `outside` finding also holds `demo`,
+   `seams` and `place`, as the build's findings do. The tidy has no task to block, so the
    scheduler refuses `blocks`. Its ending is `{"outcome": "done"}` or
    `{"outcome": "failed", "why": "<one line>"}`. Write the event line
    `<epic-id> tidy started: batch <batch>, <files> files on <head>` for each,
@@ -744,7 +750,10 @@ the printed route, native Sonnet, with the prompt of a native batch.
    action's `base`, `head` and `files`. It writes its findings to the action's
    `report`, a JSON list of `{"file", "line", "title", "note", "size",
    "confidence"}`, with `"deleted"`, the exact text, on a finding about a
-   comment the diff deleted, and `[]` when it finds nothing. The `design` lane's prompt
+   comment the diff deleted, and `[]` when it finds nothing. In the `comments`,
+   `standards` and `spec` lanes a finding sized `large` also holds `"demo"` and
+   `"seams"`, the lane's own Demo and Seams lines with no file path, which the
+   filed task uses; a `design` finding holds neither. The `design` lane's prompt
    also holds the action's `files`, which it reads whole, and its `hints`,
    which it weighs and never copies into its report. Its ending is
    `{"outcome": "done"}` or `{"outcome": "failed", "why": "<one line>"}`.

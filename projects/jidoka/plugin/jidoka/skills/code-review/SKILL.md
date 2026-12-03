@@ -34,7 +34,12 @@ and `note` says what it looks like here and the fix. A finding tied to no line h
 file, such as one about commit subjects, has `file` null and `line` 0; a Design lane finding always names a file. A finding about a comment that the diff deletes, such as a deleted
 Intent comment, also holds `"deleted"`, the comment's exact text as the diff's
 removed lines show it, without the diff's `-` marks, so the fix worker can put it back.
-The `line` is where the comment stood in the new file, or the nearest line of the code it explained. Write `[]` when the lane
+The `line` is where the comment stood in the new file, or the nearest line of the code it explained. In the Comments, Standards and Spec lanes a `large` finding also
+holds `"demo"`, the visible behavior that shows its fix is done, and `"seams"`,
+where that behavior is observed, each a line or two in your own words with no
+file path in it, because the task filed from the finding takes them as its Demo
+and Seams. Without them the task is filed labeled `needs-triage`. Write `[]`
+when the lane
 finds nothing. Change no other file, and end with the count of findings.
 
 The **Design** lane differs. The factory runs it on an epic's first review
@@ -49,7 +54,8 @@ A hint is a lead: read the function, report a finding only when the design
 reason holds, and leave the hint itself out of the report, since the scheduler
 lists every hint at the gate. Size a finding `large` when the module's shape
 changes. Most of a module's problems predate the epic: report them too, and the
-file and line make the finding.
+file and line make the finding. A Design finding holds no `"demo"` or `"seams"`:
+a large one is filed as a design finding, which keeps neither.
 
 **1. Pin the fixed point.** Resolution order, and nothing else: (1) a
 commit, branch or tag the user passed; (2) if the argument is a bead

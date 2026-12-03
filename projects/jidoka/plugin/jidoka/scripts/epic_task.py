@@ -2,6 +2,7 @@
 outside every epic, a bead with no parent that a bench or a later epic takes up."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -9,6 +10,53 @@ import lap_record
 from commands import created_id, env_as_factory, labels_of, read_bead, run
 
 DISCOVERED_FROM = "discovered-from"
+NEEDS_TRIAGE = "needs-triage"
+PLACE_PREFIX = "found at: "
+FILE_STAND_IN = "the file the found-at comment names"
+LINE_SUFFIX = re.compile(r"(?::\d+(?:-\d+)?|\s+(?:at\s+)?lines?\s+\d+.*)$", re.IGNORECASE)
+
+
+def paths_in(place: str) -> list[str]:
+    """The file or folder paths a place names, longest first: the whole place without its line, and each word of it that
+    looks like a path."""
+    words = [LINE_SUFFIX.sub("", word.strip(",;()\"'`")) for word in place.split()]
+    looks_like_a_path = [word for word in words if "/" in word or "." in word.strip(".")]
+    found = {LINE_SUFFIX.sub("", place).strip(), *looks_like_a_path}
+    return sorted((each for each in found if each), key=len, reverse=True)
+
+
+def without_place(text: str, place: str | None) -> str:
+    """The text with each path of the place replaced by a phrase that points at the comment holding it, so a description
+    keeps its meaning and names no file."""
+    if place is None:
+        return text
+    for path in paths_in(place):
+        text = text.replace(path, FILE_STAND_IN)
+    return text
+
+
+@dataclass(frozen=True)
+class FoundWork:
+    """Work a worker found outside its task, in the finder's own words, to be filed outside every epic. `demo` and
+    `seams` are None when the finder gave none; `place` is where the work was seen, None when it names no place, and
+    it goes to a `found at:` comment, never into the description, where the place's paths stand as a phrase."""
+    title: str
+    what: str
+    demo: str | None
+    seams: str | None
+    place: str | None
+
+    def description(self) -> str:
+        """The What section, then the Demo and Seams sections the finder wrote. A section the finder left out is left
+        out, so no bead carries a stock line in its place. The place's paths come out of every section."""
+        sections = [("What", self.what), ("Demo", self.demo), ("Seams", self.seams)]
+        sections = [(name, without_place(text, self.place)) for name, text in sections if text is not None]
+        return "\n\n".join(f"## {name}\n\n{text}" for name, text in sections)
+
+    def labels(self) -> list[str]:
+        """`needs-triage` when the finder gave no Demo or no Seams, so planning shapes the bead before a task is made
+        of it."""
+        return [] if self.demo is not None and self.seams is not None else [NEEDS_TRIAGE]
 
 
 @dataclass(frozen=True)
@@ -44,3 +92,14 @@ def file_outside(title: str, description: str, found_in: str | None, labels: lis
     created = run(["bd", "create", "--title", title, "--description", description, "--type=task", *tagged, *origin,
                    "--json"], main_tree, env)
     return created_id(created)
+
+
+def file_found_outside(found: FoundWork, found_in: str | None, main_tree: Path) -> str:
+    """Files the work outside every epic with the finder's Demo and Seams, labeled `needs-triage` when one is
+    missing, and with a `found at:` comment that names its place when it has one. The comment has a prefix of its own,
+    because a comment that starts with the research brief's prefix tells the lap that the research already ran.
+    Returns the bead's id."""
+    bead = file_outside(found.title, found.description(), found_in, found.labels(), main_tree)
+    if found.place is not None:
+        run(["bd", "comment", bead, f"{PLACE_PREFIX}{found.place}"], main_tree, env_as_factory())
+    return bead

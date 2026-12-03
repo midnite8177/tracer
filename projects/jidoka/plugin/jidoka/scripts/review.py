@@ -11,7 +11,9 @@ branch's head and hands the scheduler one `review` action for each lane that run
 workers side by side. Each lane's worker writes its findings to `review-<lane>.json` in the worktree's scratch
 folder: a JSON list of {"file", "line", "title", "note", "size", "confidence"}, where size is small, medium or large
 and confidence is high, medium or low. A finding about a comment the diff deleted also holds `deleted`, the comment's
-exact text, which the fix worker gets. A lane that finds nothing writes an empty list.
+exact text, which the fix worker gets. A finding of the Comments, Standards or Spec lane may also hold `demo` and
+`seams`, the lane's own Demo and Seams lines for the task a large finding becomes; a finding without them is still
+filed, labeled `needs-triage`, and the report is never refused for it. A lane that finds nothing writes an empty list.
 
 The Comments, Standards and Spec lanes run on every review and read the files that changed since the fixed point.
 The Design lane runs only on the epic's first review. A settled review that held it sets the epic's
@@ -26,9 +28,10 @@ unusable. A finding of low confidence is never fixed: it joins the epic's `revie
 that holds `deleted` is the exception: it goes to the fix worker whatever its size and confidence.
 A small or medium finding of high or medium confidence goes to the one fix worker, as the `fix` action, kept in
 `review.fixes` until the fix settles. A large finding becomes an open task outside the epic, linked discovered-from
-to it, for a bench or a later epic, filed when the review settles; the epic keeps only the tasks it was planned
-with. A large finding of the Design lane goes to design_findings, so it is a design finding, and a later epic that
-meets the same problem adds a sighting to it. The settled review records the head it covered as `review.head` and
+to it, for a bench or a later epic, filed when the review settles with the lane's Demo and Seams in its description and
+the file and line in a `found at:` comment; the epic keeps only the tasks it was planned with. A large finding of the
+Design lane goes to design_findings, so it is a design finding that keeps no demo or seams, and a later epic that meets
+the same problem adds a sighting to it. The settled review records the head it covered as `review.head` and
 counts its pass through pass_ledger.py.
 
 The fix worker, on the standard tier, fixes those findings in a detached worktree at .worktrees/fix-<epic> and
@@ -53,10 +56,10 @@ import pass_support
 from commands import (FACTORY_ACTOR, SCRATCH_FOLDER, capture, env_as_factory, metadata_of, read_bead, run,
                       set_metadata, unset_metadata)
 from epic_branch import required_head
-from epic_task import file_outside
+from epic_task import FoundWork, file_found_outside
 from pass_support import (MAIN_BRANCH, Committed, Narrowed, PassError, Stage, StageToRun, accepts_any_change, epic_files,
                           every_file, keep_every_file, worktree_at)
-from report_text import ReportError, listed_report, located_texts, place_of, shortened_title
+from report_text import ReportError, listed_report, located_texts, optional_text, place_of, shortened_title
 from settings_reader import Settings
 from worktrees import remove_worktree, stage_worktree
 
@@ -104,6 +107,8 @@ class Finding:
     size: str
     confidence: str
     deleted: str | None
+    demo: str | None
+    seams: str | None
 
     @property
     def place(self) -> str:
@@ -130,7 +135,8 @@ class Finding:
     def fields(self) -> dict:
         shown = {"lane": self.lane, "file": self.file, "line": self.line, "title": self.title, "note": self.note,
                  "size": self.size, "confidence": self.confidence}
-        return shown if self.deleted is None else {**shown, "deleted": self.deleted}
+        optional = {"deleted": self.deleted, "demo": self.demo, "seams": self.seams}
+        return {**shown, **{key: text for key, text in optional.items() if text is not None}}
 
 
 @dataclass(frozen=True)
@@ -169,7 +175,7 @@ class ReviewToRun:
         """The Design lane's findings for the hints. They are of low confidence, so the gate lists them and nothing
         fixes or files them."""
         return [Finding(DESIGN, each.file, each.line, f"Lizard hint: {each.name} passes the {each.metric} limit",
-                        hint_note(each), MEDIUM, LOW, None) for each in self.hints]
+                        hint_note(each), MEDIUM, LOW, None, None, None) for each in self.hints]
 
 
 @dataclass(frozen=True)
@@ -209,7 +215,8 @@ def finding_of(lane: str, value: object, where: str) -> Finding:
     if confidence not in CONFIDENCES:
         raise ReviewError(f"the confidence of {where} must be one of {', '.join(CONFIDENCES)}, not {confidence!r}")
     return Finding(lane, texts.get("file"), line, texts["title"], texts["note"], size, confidence,
-                   deleted_text(value.get("deleted"), where))
+                   deleted_text(value.get("deleted"), where), optional_text(value.get("demo")),
+                   optional_text(value.get("seams")))
 
 
 def deleted_text(value: object, where: str) -> str | None:
@@ -342,21 +349,20 @@ def task_title(finding: Finding) -> str:
     return design_findings.Problem(finding.file, finding.line, finding.title, finding.note).bead_title
 
 
-def task_description(epic: str, finding: Finding) -> str:
-    subject = "The epic" if finding.file is None else f"The code in {finding.file}"
-    return "\n".join(["## What", "",
-                      f"The {finding.lane} lane of the review of the epic {epic} found this at "
-                      f"{finding.place}, and sized it large, with {finding.confidence} confidence, so it "
-                      "was filed outside the epic:", "", f"{finding.title}: {finding.note}", "",
-                      "## Demo", "", f"{subject} no longer has this problem, and the tests that reach it pass.", "",
-                      "## Seams", "", f"{subject}, through the tests that reach it."])
+def found_work(epic: str, finding: Finding) -> FoundWork:
+    """The finding in the lane's own words: the Demo and Seams its report gave, and its place, which goes to a
+    comment because the description names no file."""
+    what = (f"The {finding.lane} lane of the review of the epic {epic} found this and sized it large, with "
+            f"{finding.confidence} confidence, so it was filed outside the epic:\n\n{finding.title}: {finding.note}")
+    place = None if finding.file is None else finding.place
+    return FoundWork(task_title(finding), what, finding.demo, finding.seams, place)
 
 
 def file_large(epic: str, large: list[Finding], main_tree: Path) -> list[str]:
     """Files each large finding outside the epic, linked discovered-from to the epic, for a bench or a later epic. The
     Design lane's findings go to design_findings, which keys and sights them; the others become tasks with no area,
     so no lap of this epic takes them."""
-    others = [file_outside(task_title(each), task_description(epic, each), epic, [], main_tree)
+    others = [file_found_outside(found_work(epic, each), epic, main_tree)
               for each in large if each.lane != DESIGN]
     problems = [design_findings.Problem(each.file, each.line, each.title, each.note)
                 for each in large if each.lane == DESIGN and each.file is not None]
