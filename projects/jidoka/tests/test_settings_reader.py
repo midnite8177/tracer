@@ -10,7 +10,8 @@ sys.path.insert(0, str(HERE))
 import jidoka_fixture as fixture  # noqa: E402
 
 sys.path.insert(0, str(fixture.PROJECT / "plugin" / "jidoka" / "scripts"))
-from settings_reader import (DEFAULT_SUITE_SECONDS_LIMIT, VALIDATION_SLACK_SECONDS, App, HandRun,  # noqa: E402
+from settings_reader import (APP_KEYS, DEFAULT_SUITE_SECONDS_LIMIT, DOC_PATH_KEYS,  # noqa: E402
+                             VALIDATION_SLACK_SECONDS, App, HandRun,
                              HandRunGroup, Settings, SettingsError, SuiteCommand, apps_of, find_settings,
                              problems_of_app, problems_in, read_settings, read_stored, repo_paths_in, require_stored,
                              settings_of, settings_path, without_attribution_trailers)
@@ -46,6 +47,22 @@ class AppsOfTests(unittest.TestCase):
 
         self.assertEqual(
             [App(name="tool", kind="program", build=None, run=None, test=None, test_full=None, test_target=None,
+                 way_in=None, acceptance=None, spec_command=None, spec_target=None, spec_seconds_limit=None,
+                 suite_seconds_limit=None, hand_run=())],
+            apps_of(settings))
+
+    def test_reads_what_an_app_holds_wrongly_as_what_it_lacks(self):
+        group = {"name": "slow", "exclusion": 5, "command": None}
+        settings = {"apps": [{"name": 5, "kind": 5, "build": " ", "run": [], "spec_seconds_limit": "slow",
+                              "suite_seconds_limit": True, "hand_run": [group, "stray"]},
+                             {"hand_run": "slow"}]}
+
+        self.assertEqual(
+            [App(name="5", kind=None, build=None, run=None, test=None, test_full=None, test_target=None,
+                 way_in=None, acceptance=None, spec_command=None, spec_target=None, spec_seconds_limit=None,
+                 suite_seconds_limit=None,
+                 hand_run=(HandRun(name="slow", exclusion="5", command="", reason=""),)),
+             App(name="", kind=None, build=None, run=None, test=None, test_full=None, test_target=None,
                  way_in=None, acceptance=None, spec_command=None, spec_target=None, spec_seconds_limit=None,
                  suite_seconds_limit=None, hand_run=())],
             apps_of(settings))
@@ -99,7 +116,181 @@ class AppCommandTests(unittest.TestCase):
             self.app(test_target="-k <a> <b>").targeted_command_for("Total")
 
 
+def stored_settings(**changes) -> dict:
+    settings = {"lap_test_scope": "targeted", "worker_commands": [], "slot_use": None, "lap_limit": 1,
+                "apps": [stored_app()]}
+    return {**settings, **changes}
+
+
+NO_TESTS = "an app with no test command has null for test, test_target and test_full, and [] for hand_run"
+IN_THE_REPO = "a path inside the repo, relative to its root"
+
+
+def problems_of_entry(**changes) -> list[str]:
+    """The problems of one app entry, held beside a sound app so the repo still has a build and a full suite."""
+    return problems_in(stored_settings(apps=[stored_app(**changes), stored_app(name="other")]))
+
+
 class ProblemsInTests(unittest.TestCase):
+    def test_settings_whose_keys_all_hold_what_they_need_have_no_problems(self):
+        self.assertEqual([], problems_in(stored_settings()))
+        every_key = stored_settings(
+            glossary="GLOSSARY.md", adrs="docs/adr", glossary_and_adrs="private",
+            rule_conflicts=[{"repo_rule": "a rule", "written_in": "CLAUDE.md", "overrules": "another"}],
+            lizard_limits={"ccn": 10, "length": 50, "arguments": 4}, commit_attribution=True)
+        self.assertEqual([], problems_in(every_key))
+
+    def test_names_each_key_the_writer_must_be_given_and_the_settings_lack(self):
+        self.assertEqual(["lap_test_scope is missing", "worker_commands is missing", "slot_use is missing",
+                          "lap_limit is missing", "apps is missing"], problems_in({}))
+
+    def test_names_the_keys_jidoka_does_not_know_in_order(self):
+        self.assertEqual(["the settings have keys jidoka does not know: alpha, zeta"],
+                         problems_in(stored_settings(zeta=1, alpha=2)))
+
+    def test_says_what_each_key_must_hold_in_the_order_of_the_keys(self):
+        wrong = stored_settings(lap_test_scope="some", worker_commands="make", slot_use=5, lap_limit=0, apps=[],
+                                glossary="/abs", adrs="../up", glossary_and_adrs="shared", rule_conflicts="none",
+                                lizard_limits=3, commit_attribution="yes")
+
+        self.assertEqual(["lap_test_scope must be one of targeted, full",
+                          "worker_commands must be a list of commands",
+                          "slot_use must be text or null",
+                          "lap_limit must be a whole number above zero",
+                          "apps must be a list that holds at least one app",
+                          f"glossary must be {IN_THE_REPO}",
+                          f"adrs must be {IN_THE_REPO}",
+                          "glossary_and_adrs must be one of committed, private",
+                          "rule_conflicts must be a list of conflicts",
+                          "lizard_limits must be an object with ccn, length, arguments",
+                          "commit_attribution must be true or false"],
+                         problems_in(wrong))
+
+    def test_says_what_is_wrong_with_each_rule_conflict(self):
+        stray = {"repo_rule": "a rule", "written_in": "/abs", "extra": 1}
+
+        self.assertEqual(["rule_conflicts[0] is not a JSON object",
+                          "rule_conflicts[1] has keys jidoka does not know: extra",
+                          "rule_conflicts[1] has no overrules",
+                          "rule_conflicts[1] has a written_in that is not a path inside the repo, relative to "
+                          "its root"],
+                         problems_in(stored_settings(rule_conflicts=["stray", stray])))
+
+    def test_says_what_is_wrong_with_the_lizard_limits(self):
+        limits = {"ccn": 0, "length": 5, "extra": 1}
+
+        self.assertEqual(["lizard_limits has keys jidoka does not know: extra",
+                          "lizard_limits needs a whole number above zero for ccn",
+                          "lizard_limits needs a whole number above zero for arguments"],
+                         problems_in(stored_settings(lizard_limits=limits)))
+
+    def test_says_when_the_apps_repeat_a_name_or_none_has_a_build_or_a_test_command(self):
+        bare = {"build": None, "test": None, "test_full": None, "test_target": None}
+
+        self.assertEqual(["more than one app is named a",
+                          "no app has a build command, so the repo has no build",
+                          "no app has a test command, so the repo has no full suite"],
+                         problems_in(stored_settings(apps=[stored_app(name="a", **bare),
+                                                           stored_app(name="a", **bare)])))
+
+    def test_says_an_app_entry_that_is_not_an_object_is_not_one(self):
+        self.assertEqual(["apps[0] is not a JSON object",
+                          "no app has a build command, so the repo has no build",
+                          "no app has a test command, so the repo has no full suite"],
+                         problems_in(stored_settings(apps=["stray"])))
+
+    def test_says_what_an_empty_app_entry_lacks_in_the_order_of_the_keys(self):
+        self.assertEqual(["apps[0] has no name",
+                          "apps[0] has kind None; it must be one of program, library",
+                          "apps[0] has no way_in; use null when it has none",
+                          "apps[0] has no build; use null when it has none",
+                          "apps[0] has no run; use null when it has none",
+                          "apps[0] has no test; use null when the app has no test command",
+                          "apps[0] has no test_target; use null when the app has no test command or its test "
+                          "takes no filter",
+                          "apps[0] has no test_full; use null when the full suite is the test command alone",
+                          "apps[0] has no hand_run; use [] when every test runs in the full suite",
+                          "no app has a build command, so the repo has no build",
+                          "no app has a test command, so the repo has no full suite"],
+                         problems_in(stored_settings(apps=[{}])))
+
+    def test_says_what_an_app_key_holds_wrongly_in_the_order_of_the_keys(self):
+        self.assertEqual(["app 'tool' has keys jidoka does not know: bogus",
+                          "app 'tool' has kind 'gadget'; it must be one of program, library",
+                          "app 'tool' has a way_in that is neither a command nor null",
+                          "app 'tool' has a build that is neither a command nor null",
+                          "app 'tool' has a run that is neither a command nor null",
+                          "app 'tool' has an acceptance that is neither a folder inside the repo nor null",
+                          "app 'tool' has a spec_seconds_limit that is neither a number of seconds above zero "
+                          "nor null",
+                          "app 'tool' has a suite_seconds_limit that is neither a number of seconds above zero "
+                          "nor null"],
+                         problems_of_entry(bogus=1, kind="gadget", way_in=5, build=" ", run=[],
+                                           acceptance="/abs", spec_seconds_limit=0, suite_seconds_limit="slow"))
+
+    def test_says_what_a_test_command_key_holds_wrongly_in_the_order_of_the_keys(self):
+        self.assertEqual(["app 'tool' has a test that is neither text nor null",
+                          "app 'tool' has a test_target that is neither text nor null",
+                          "app 'tool' has a test_full that is neither arguments nor null"],
+                         problems_of_entry(test=5, test_target=6, test_full=7))
+
+    def test_says_a_test_target_or_test_full_needs_a_test_command(self):
+        self.assertEqual([f"app 'tool' has a test_target but no test command; {NO_TESTS}",
+                          f"app 'tool' has a test_full but no test command; {NO_TESTS}"],
+                         problems_of_entry(test=None, test_target="-k", test_full="-q"))
+
+    def test_says_hand_run_groups_need_a_test_command(self):
+        group = {"name": "slow", "exclusion": "-m slow", "command": "pytest -m slow", "reason": "it is slow"}
+
+        self.assertEqual([f"app 'tool' has hand_run groups but no test command; {NO_TESTS}"],
+                         problems_of_entry(test=None, test_target=None, test_full=None, hand_run=[group]))
+
+    def test_says_what_is_wrong_with_the_spec_command_and_spec_target_together(self):
+        self.assertEqual(["app 'tool' has a spec_command but no acceptance folder",
+                          "app 'tool' has a spec_command but does not say how to target a spec"],
+                         problems_of_entry(acceptance=None, spec_target=None))
+        self.assertEqual(["app 'tool' has a spec_target but no spec_command"],
+                         problems_of_entry(spec_command=None))
+        self.assertEqual(["app 'tool' has a spec_command that is neither a command nor null",
+                          "app 'tool' has a spec_target that is neither text nor null"],
+                         problems_of_entry(spec_command=5, spec_target=6, acceptance=None))
+        self.assertEqual(["app 'tool' has a spec_command that is neither a command nor null"],
+                         problems_of_entry(spec_command=5))
+
+    def test_says_what_is_wrong_with_the_hand_run_groups_of_an_app(self):
+        group = {"name": "slow", "exclusion": "-m slow", "command": "pytest -m slow", "reason": "it is slow",
+                 "extra": 1}
+
+        self.assertEqual(
+            ["app 'tool' has a hand_run[0] that is not a JSON object",
+             "app 'tool' has a hand_run group 'slow' with keys jidoka does not know: extra",
+             "app 'tool' has a hand_run group hand_run[2] with no name",
+             "app 'tool' has a hand_run group hand_run[2] with no exclusion",
+             "app 'tool' has a hand_run group hand_run[2] with no command",
+             "app 'tool' has a hand_run group hand_run[2] with no reason",
+             "app 'tool' has a hand_run group 'slow' whose exclusion '-m slow' is not in the full-suite command, "
+             "'pytest -q', so that command runs the group",
+             "app 'tool' has a hand_run group 'slow' whose exclusion '-m slow' is not in the targeted command, "
+             "'pytest -k', so that command runs the group"],
+            problems_of_entry(hand_run=["stray", group, {}]))
+        self.assertEqual(["app 'tool' has a hand_run that is not a list of groups"],
+                         problems_of_entry(hand_run="slow"))
+
+    def test_does_not_check_where_an_exclusion_is_when_the_test_commands_are_wrong(self):
+        group = {"name": "slow", "exclusion": "-m slow", "command": "pytest -m slow", "reason": "it is slow"}
+
+        self.assertEqual(["app 'tool' has a test_full that is neither arguments nor null"],
+                         problems_of_entry(test_full=7, hand_run=[group]))
+
+    def test_a_key_s_own_check_leaves_what_it_holds_against_other_keys_to_the_rules(self):
+        entry = stored_app(test=None, test_target=None, test_full="-q", acceptance=None)
+
+        self.assertEqual([], APP_KEYS["test_full"].check("app 'tool'", "test_full", entry))
+        self.assertEqual([], APP_KEYS["spec_command"].check("app 'tool'", "spec_command", entry))
+        self.assertEqual([f"app 'tool' has a test_full but no test command; {NO_TESTS}",
+                          "app 'tool' has a spec_command but no acceptance folder"],
+                         problems_of_app({"apps": [entry]}, "tool"))
+
     def test_a_test_target_with_two_placeholders_is_refused_at_write_time(self):
         stored = {"lap_test_scope": "targeted", "worker_commands": [], "slot_use": None, "lap_limit": 1,
                   "apps": [stored_app(test_target="-k <a> <b>")]}
@@ -203,6 +394,13 @@ class SettingsFieldsTests(unittest.TestCase):
         self.assertEqual(0, settings.lap_limit)
         self.assertEqual({"ccn": 15, "length": 80, "arguments": 6}, settings.lizard_limits)
         self.assertEqual((), settings.private_docs)
+
+    def test_the_private_docs_are_the_paths_of_the_keys_the_table_marks_as_private_paths(self):
+        settings = settings_with(apps=[stored_app()], glossary_and_adrs="private", glossary="notes/GLOSSARY.md",
+                                 adrs="notes/adr")
+
+        self.assertEqual(["glossary", "adrs"], DOC_PATH_KEYS)
+        self.assertEqual(("notes/GLOSSARY.md", "notes/adr"), settings.private_docs)
 
     def test_commits_carry_no_attribution_trailers_unless_the_settings_say_so(self):
         self.assertTrue(settings_with(commit_attribution=True).commit_attribution)

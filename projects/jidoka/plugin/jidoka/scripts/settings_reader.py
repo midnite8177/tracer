@@ -8,8 +8,12 @@ A script that needs a repo's settings asks for them here by the main worktree. `
 value, whose fields are checked once, and refuses with the one wording every caller shares when the repo has none;
 `find_settings` gives None instead, for the bench, which works in a repo before it is onboarded. Only the writer,
 repo_settings.py, works on the stored object itself (`read_stored`). The module also holds the
-whole schema of the stored settings: the keys and their defaults, the apps, their hand-run groups, and the checks
-(`problems_in`) that the writer applies before it stores anything and the readers rely on. `slot_variables` is the one
+whole schema of the stored settings, in two tables at its end: `REPO_KEYS` for the keys of the settings and
+`APP_KEYS` for the keys of an app. A key's entry holds its check, its default and how it is read, so a new key is one
+entry, and the one field it adds to `Settings`; the import fails when the entries' readings and the fields of
+`Settings` do not match one to one. `APP_RULES` holds the checks that read across the keys of one app. The tables
+drive the checks (`problems_in`) that the writer applies before it stores anything and the readers rely on, and the
+reading of `Settings` and `App`. The hand-run groups keep their own keys. `slot_variables` is the one
 rule for the variables a worker may set by the settings' `slot_use`, which the app process script and the lap mod share.
 """
 from __future__ import annotations
@@ -20,8 +24,8 @@ import os
 import re
 import shlex
 import subprocess
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, fields
 from pathlib import Path, PurePosixPath
 
 import routes
@@ -30,27 +34,18 @@ import target_placeholder
 GIT_TIMEOUT_SECONDS = 30
 DEFAULT_SUITE_SECONDS_LIMIT = 1800.0
 VALIDATION_SLACK_SECONDS = 600
-SPEC_SECONDS_LIMIT = "spec_seconds_limit"
-SUITE_SECONDS_LIMIT = "suite_seconds_limit"
-SECONDS_LIMIT_KEYS = (SPEC_SECONDS_LIMIT, SUITE_SECONDS_LIMIT)
 GLOSSARY_AND_ADRS = "glossary_and_adrs"
 COMMITTED, PRIVATE = "committed", "private"
-DOC_PATH_KEYS = ["glossary", "adrs"]
 LIZARD_LIMITS = "lizard_limits"
 LIZARD_METRICS = ("ccn", "length", "arguments")
 DEFAULT_LIZARD_LIMITS = {"ccn": 15, "length": 80, "arguments": 6}
-APP_KEYS = ["name", "kind", "way_in", "build", "run", "test", "test_full", "test_target", "hand_run", "acceptance",
-            "spec_command", "spec_target", *SECONDS_LIMIT_KEYS]
 HAND_RUN_KEYS = ["name", "exclusion", "command", "reason"]
 NO_TESTS = "an app with no test command has null for test, test_target and test_full, and [] for hand_run"
 TEST_SCOPES = ["targeted", "full"]
 APP_KINDS = ["program", "library"]
 BUILT_IN_COMMANDS_FILE = "built_in_commands.json"
-GIVEN_KEYS = ["lap_test_scope", "worker_commands", "slot_use", "lap_limit", "apps"]
-DOCS_DEFAULTS = {"glossary": "GLOSSARY.md", "adrs": "docs/adr", GLOSSARY_AND_ADRS: COMMITTED}
 RULE_CONFLICTS = "rule_conflicts"
 COMMIT_ATTRIBUTION = "commit_attribution"
-DEFAULTS = {**DOCS_DEFAULTS, RULE_CONFLICTS: [], LIZARD_LIMITS: DEFAULT_LIZARD_LIMITS, COMMIT_ATTRIBUTION: False}
 RULE_CONFLICT_KEYS = ["repo_rule", "written_in", "overrules"]
 WORD = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 NOT_A_PLAIN_PATH = re.compile(r"[*?\[\]{}<>$~=:|&;()]|\.\.")
@@ -403,6 +398,10 @@ def is_text(value: object) -> bool:
     return isinstance(value, str) and value.strip() != ""
 
 
+def list_of(value: object) -> list:
+    return value if isinstance(value, list) else []
+
+
 def text_or_null(value: object) -> bool:
     return value is None or is_text(value)
 
@@ -426,19 +425,20 @@ def limit_of(value: object) -> float | None:
     return float(value) if is_positive_number(value) else None
 
 
-def hand_run_of(app: dict) -> tuple[HandRun, ...]:
-    listed = app.get("hand_run")
+def name_of(value: object) -> str | None:
+    return str(value) if value else None
+
+
+def hand_run_of(listed: object) -> tuple[HandRun, ...] | None:
+    if not isinstance(listed, list):
+        return None
     return tuple(HandRun(*(str(group.get(key) or "") for key in HAND_RUN_KEYS))
-                 for group in (listed if isinstance(listed, list) else []) if isinstance(group, dict))
+                 for group in listed if isinstance(group, dict))
 
 
 def app_of(entry: dict) -> App:
-    limits = {key: limit_of(entry.get(key)) for key in SECONDS_LIMIT_KEYS}
-    return App(str(entry.get("name") or ""), text_of(entry.get("kind")), text_of(entry.get("build")),
-               text_of(entry.get("run")), text_of(entry.get("test")), text_of(entry.get("test_full")),
-               text_of(entry.get("test_target")), text_of(entry.get("way_in")), text_of(entry.get("acceptance")),
-               text_of(entry.get("spec_command")), text_of(entry.get("spec_target")),
-               limits[SPEC_SECONDS_LIMIT], limits[SUITE_SECONDS_LIMIT], hand_run_of(entry))
+    """The App a stored entry holds, each field read by its key's entry in APP_KEYS."""
+    return App(**{key: spec.field_of(entry.get(key)) for key, spec in APP_KEYS.items()})
 
 
 def apps_of(settings: dict) -> list[App]:
@@ -477,58 +477,136 @@ def private_doc_paths(stored: dict) -> tuple[str, ...]:
     return tuple(stored[key] for key in DOC_PATH_KEYS if is_repo_path(stored.get(key)))
 
 
+def held_apps(stored: dict) -> tuple[App, ...]:
+    return tuple(apps_of(stored))
+
+
+def held_app_problems(stored: dict) -> dict[str, tuple[str, ...]]:
+    return {app.name: tuple(problems_of_app(stored, app.name)) for app in apps_of(stored)}
+
+
 def settings_of(stored: dict, path: Path) -> Settings:
-    """Checks the stored object once and gives its fields. What the settings lack or hold wrongly becomes the
-    field's empty value, so a script refuses only on what it needs."""
-    commands, limit = stored.get("worker_commands"), stored.get("lap_limit")
-    apps = tuple(apps_of(stored))
-    return Settings(path, apps, {app.name: tuple(problems_of_app(stored, app.name)) for app in apps},
-                    tuple(command for command in commands if isinstance(command, str))
-                    if isinstance(commands, list) else (),
-                    text_of(stored.get("slot_use")), limit if is_positive_whole(limit) else 0,
-                    lizard_limits_of(stored), private_doc_paths(stored), stored.get(COMMIT_ATTRIBUTION) is True)
+    """Checks the stored object once and gives its fields, each read by its key's entry in REPO_KEYS. What the
+    settings lack or hold wrongly becomes the field's empty value, so a script refuses only on what it needs."""
+    read = {reading.field: reading.read(stored) for spec in REPO_KEYS.values() for reading in spec.readings}
+    return Settings(path=path, **read)
 
 
 def app_problems(index: int, app: object) -> list[str]:
+    """The problems of one entry of the apps list: its name and the keys jidoka does not know first, since they say
+    which entry the rest are about, then each key's own, in the order of APP_KEYS, then each rule of APP_RULES, which
+    reads across keys."""
     if not isinstance(app, dict):
         return [f"apps[{index}] is not a JSON object"]
     name = app.get("name")
     label = f"app {name!r}" if is_text(name) else f"apps[{index}]"
-    problems = []
-    if not is_text(name):
-        problems.append(f"{label} has no name")
+    found = {key: spec.check(label, key, app) for key, spec in APP_KEYS.items()}
+    problems = list(found["name"])
     unknown = sorted(set(app) - set(APP_KEYS))
     if unknown:
         problems.append(f"{label} has keys jidoka does not know: {', '.join(unknown)}")
-    if app.get("kind") not in APP_KINDS:
-        problems.append(f"{label} has kind {app.get('kind')!r}; it must be one of {', '.join(APP_KINDS)}")
-    for key in ("way_in", "build", "run"):
-        if key not in app:
-            problems.append(f"{label} has no {key}; use null when it has none")
-        elif not text_or_null(app[key]):
-            problems.append(f"{label} has a {key} that is neither a command nor null")
-    if not (app.get("acceptance") is None or is_repo_path(app["acceptance"])):
-        problems.append(f"{label} has an acceptance that is neither a folder inside the repo nor null")
-    problems += spec_command_problems(label, app)
-    problems += [f"{label} has a {key} that is neither a number of seconds above zero nor null"
-                 for key in SECONDS_LIMIT_KEYS if app.get(key) is not None and not is_positive_number(app[key])]
-    command_problems = test_command_problems(label, app)
-    problems += command_problems
-    if "hand_run" not in app:
-        problems.append(f"{label} has no hand_run; use [] when every test runs in the full suite")
-    else:
-        problems += hand_run_problems(label, app, not command_problems)
+    for key in APP_KEYS:
+        if key != "name":
+            problems += found[key]
+    for rule_name, rule in APP_RULES.items():
+        found[rule_name] = rule(label, app, found)
+        problems += found[rule_name]
     return problems
 
 
-def spec_command_problems(label: str, app: dict) -> list[str]:
-    """The problems of an app's spec_command and spec_target. Both may be left out, which means null; an app may
-    have an acceptance folder and no spec_command, and a run of its specs refuses it."""
-    problems = [f"{label} has a {key} that is neither {'a command' if key == 'spec_command' else 'text'} nor null"
-                for key in ("spec_command", "spec_target") if not text_or_null(app.get(key))]
-    if problems:
-        return problems
+def name_problems(label: str, key: str, app: dict) -> list[str]:
+    return [] if is_text(app.get(key)) else [f"{label} has no name"]
+
+
+def kind_problems(label: str, key: str, app: dict) -> list[str]:
+    kind = app.get(key)
+    return [] if kind in APP_KINDS else [f"{label} has kind {kind!r}; it must be one of {', '.join(APP_KINDS)}"]
+
+
+def given_text_or_null(null_when: str, neither: str) -> AppCheck:
+    """A check for a key the entry must carry, with text or null in it. null_when finishes "use null when" in the
+    wording for a missing key, and neither names what the text should have been, as in "neither a command nor
+    null"."""
+    def check(label: str, key: str, app: dict) -> list[str]:
+        if key not in app:
+            return [f"{label} has no {key}; use null when {null_when}"]
+        if not text_or_null(app[key]):
+            return [f"{label} has a {key} that is neither {neither} nor null"]
+        return []
+    return check
+
+
+def acceptance_problems(label: str, key: str, app: dict) -> list[str]:
+    acceptance = app.get(key)
+    if acceptance is None or is_repo_path(acceptance):
+        return []
+    return [f"{label} has an acceptance that is neither a folder inside the repo nor null"]
+
+
+def spec_command_problems(label: str, key: str, app: dict) -> list[str]:
+    return [] if text_or_null(app.get(key)) else [f"{label} has a {key} that is neither a command nor null"]
+
+
+def spec_target_problems(label: str, key: str, app: dict) -> list[str]:
+    return [] if text_or_null(app.get(key)) else [f"{label} has a {key} that is neither text nor null"]
+
+
+def seconds_limit_problems(label: str, key: str, app: dict) -> list[str]:
+    limit = app.get(key)
+    if limit is None or is_positive_number(limit):
+        return []
+    return [f"{label} has a {key} that is neither a number of seconds above zero nor null"]
+
+
+TEST_KEYS = ("test", "test_target", "test_full")
+TEST_COMMANDS_RULE = "test_commands"
+
+
+def hand_run_key_problems(label: str, key: str, app: dict) -> list[str]:
+    """The problems of the hand_run key and of the shape of its groups, whatever the test commands hold."""
+    if key not in app:
+        return [f"{label} has no hand_run; use [] when every test runs in the full suite"]
+    groups = app[key]
+    if not isinstance(groups, list):
+        return [f"{label} has a hand_run that is not a list of groups"]
+    problems = []
+    for index, group in enumerate(groups):
+        if not isinstance(group, dict):
+            problems.append(f"{label} has a hand_run[{index}] that is not a JSON object")
+            continue
+        group_label = hand_run_group_label(label, index, group)
+        unknown = sorted(set(group) - set(HAND_RUN_KEYS))
+        if unknown:
+            problems.append(f"{group_label} with keys jidoka does not know: {', '.join(unknown)}")
+        problems += [f"{group_label} with no {each}" for each in HAND_RUN_KEYS if not is_text(group.get(each))]
+    return problems
+
+
+def hand_run_group_label(label: str, index: int, group: dict) -> str:
+    name = group.get("name")
+    return f"{label} has a hand_run group " + (repr(name) if is_text(name) else f"hand_run[{index}]")
+
+
+def test_commands_problems(label: str, app: dict, found: dict[str, list[str]]) -> list[str]:
+    """The problems of test, test_target and test_full together, once each holds text or null."""
+    if any(found[key] for key in TEST_KEYS):
+        return []
+    if app["test"] is not None:
+        count = placeholder_count(app["test_target"] or "")
+        if count > 1:
+            return [too_many_placeholders(f"the test_target of {label}", app["test_target"], count)]
+        return []
+    return [f"{label} has a {other} but no test command; {NO_TESTS}"
+            for other in ("test_target", "test_full") if app[other] is not None]
+
+
+def spec_problems(label: str, app: dict, found: dict[str, list[str]]) -> list[str]:
+    """The problems of spec_command and spec_target together, once each holds text or null. Both may be left out,
+    which means null; an app may have an acceptance folder and no spec_command, and a run of its specs refuses it."""
+    if found["spec_command"] or found["spec_target"]:
+        return []
     command, target = app.get("spec_command"), app.get("spec_target")
+    problems = []
     if command is not None and app.get("acceptance") is None:
         problems.append(f"{label} has a spec_command but no acceptance folder")
     if command is not None and target is None:
@@ -538,52 +616,19 @@ def spec_command_problems(label: str, app: dict) -> list[str]:
     return problems
 
 
-def test_command_problems(label: str, app: dict) -> list[str]:
-    problems = []
-    for key in ("test", "test_target"):
-        if key not in app:
-            problems.append(f"{label} has no {key}; use null when the app has no test command"
-                            + (" or its test takes no filter" if key == "test_target" else ""))
-        elif not text_or_null(app[key]):
-            problems.append(f"{label} has a {key} that is neither text nor null")
-    if "test_full" not in app:
-        problems.append(f"{label} has no test_full; use null when the full suite is the test command alone")
-    elif not text_or_null(app["test_full"]):
-        problems.append(f"{label} has a test_full that is neither arguments nor null")
-    if problems:
-        return problems
-    if app["test"] is not None:
-        count = placeholder_count(app["test_target"] or "")
-        if count > 1:
-            problems.append(too_many_placeholders(f"the test_target of {label}", app["test_target"], count))
-        return problems
-    return [f"{label} has a {key} but no test command; {NO_TESTS}"
-            for key in ("test_target", "test_full") if app[key] is not None]
-
-
-def hand_run_problems(label: str, app: dict, commands_valid: bool) -> list[str]:
-    groups = app["hand_run"]
-    if not isinstance(groups, list):
-        return [f"{label} has a hand_run that is not a list of groups"]
-    if commands_valid and groups and app["test"] is None:
+def hand_run_command_problems(label: str, app: dict, found: dict[str, list[str]]) -> list[str]:
+    """The problems of the hand-run groups against the test commands, once the commands and the list of groups are
+    sound: groups with no test command, and an exclusion that a command lacks."""
+    groups = app.get("hand_run")
+    if not isinstance(groups, list) or not groups or any(found[key] for key in (*TEST_KEYS, TEST_COMMANDS_RULE)):
+        return []
+    if app["test"] is None:
         return [f"{label} has hand_run groups but no test command; {NO_TESTS}"]
-    problems = []
-    for index, group in enumerate(groups):
-        if not isinstance(group, dict):
-            problems.append(f"{label} has a hand_run[{index}] that is not a JSON object")
-            continue
-        name = group.get("name")
-        group_label = f"{label} has a hand_run group " + (repr(name) if is_text(name) else f"hand_run[{index}]")
-        unknown = sorted(set(group) - set(HAND_RUN_KEYS))
-        if unknown:
-            problems.append(f"{group_label} with keys jidoka does not know: {', '.join(unknown)}")
-        problems += [f"{group_label} with no {key}" for key in HAND_RUN_KEYS if not is_text(group.get(key))]
-        exclusion = group.get("exclusion")
-        if commands_valid and is_text(exclusion):
-            problems += [f"{group_label} whose exclusion {exclusion!r} is not in the {kind}, {command!r}, "
-                         "so that command runs the group"
-                         for kind, command in app_commands(app_of(app)) if exclusion not in command]
-    return problems
+    commands = app_commands(app_of(app))
+    return [f"{hand_run_group_label(label, index, group)} whose exclusion {group['exclusion']!r} is not in the "
+            f"{kind}, {command!r}, so that command runs the group"
+            for index, group in enumerate(groups) if isinstance(group, dict) and is_text(group.get("exclusion"))
+            for kind, command in commands if group["exclusion"] not in command]
 
 
 def app_commands(app: App) -> list[tuple[str, str]]:
@@ -596,32 +641,24 @@ def app_commands(app: App) -> list[tuple[str, str]]:
 def problems_in(settings: dict) -> list[str]:
     """The problems of settings the writer is about to store, with the defaults filled in; none when they are whole."""
     problems = [f"{key} is missing" for key in GIVEN_KEYS if key not in settings]
-    unknown = sorted(set(settings) - set(GIVEN_KEYS) - set(DEFAULTS))
+    unknown = sorted(set(settings) - set(REPO_KEYS))
     if unknown:
         problems.append(f"the settings have keys jidoka does not know: {', '.join(unknown)}")
-    if "lap_test_scope" in settings and settings["lap_test_scope"] not in TEST_SCOPES:
-        problems.append(f"lap_test_scope must be one of {', '.join(TEST_SCOPES)}")
-    commands = settings.get("worker_commands")
-    if "worker_commands" in settings and not (isinstance(commands, list) and all(map(is_text, commands))):
-        problems.append("worker_commands must be a list of commands")
-    if "slot_use" in settings and not text_or_null(settings["slot_use"]):
-        problems.append("slot_use must be text or null")
-    limit = settings.get("lap_limit")
-    if "lap_limit" in settings and not is_positive_whole(limit):
-        problems.append("lap_limit must be a whole number above zero")
-    if "apps" in settings:
-        problems += apps_problems(settings["apps"])
-    problems += [f"{key} must be a path inside the repo, relative to its root"
-                 for key in DOC_PATH_KEYS if key in settings and not is_repo_path(settings[key])]
-    if settings.get(GLOSSARY_AND_ADRS, COMMITTED) not in (COMMITTED, PRIVATE):
-        problems.append(f"{GLOSSARY_AND_ADRS} must be one of {COMMITTED}, {PRIVATE}")
-    if RULE_CONFLICTS in settings:
-        problems += rule_conflicts_problems(settings[RULE_CONFLICTS])
-    if LIZARD_LIMITS in settings:
-        problems += lizard_limits_problems(settings[LIZARD_LIMITS])
-    if COMMIT_ATTRIBUTION in settings and not isinstance(settings[COMMIT_ATTRIBUTION], bool):
-        problems.append(f"{COMMIT_ATTRIBUTION} must be true or false")
+    for key, spec in REPO_KEYS.items():
+        if key in settings:
+            problems += spec.check(key, settings[key])
     return problems
+
+
+def must_be(accepts: Callable[[object], bool], wording: str) -> RepoCheck:
+    """A check that gives "<key> must be <wording>" for each value that `accepts` rejects."""
+    def check(key: str, value: object) -> list[str]:
+        return [] if accepts(value) else [f"{key} must be {wording}"]
+    return check
+
+
+def is_list_of_commands(value: object) -> bool:
+    return isinstance(value, list) and all(map(is_text, value))
 
 
 def lizard_limits_problems(limits: object) -> list[str]:
@@ -669,3 +706,121 @@ def apps_problems(apps: object) -> list[str]:
     if not any(isinstance(app, dict) and is_text(app.get("test")) for app in apps):
         problems.append("no app has a test command, so the repo has no full suite")
     return problems
+
+
+RepoCheck = Callable[[str, object], list[str]]
+AppCheck = Callable[[str, str, dict], list[str]]
+AppRule = Callable[[str, dict, dict[str, list[str]]], list[str]]
+GIVEN = object()
+
+
+@dataclass(frozen=True)
+class Reading:
+    """One field of Settings and how the stored object gives it. read takes the whole stored object, because a field
+    can depend on more than one key."""
+    field: str
+    read: Callable[[dict], object]
+
+
+@dataclass(frozen=True)
+class RepoKey:
+    """Everything the settings reader knows of one key of the stored repo settings. check takes the key and the
+    value stored under it and gives the problems that the writer refuses it for, worded for the person who reads
+    them. default is what the writer stores when the human gives none, or GIVEN for a key the human must give.
+    readings are the fields of Settings that the key feeds, none for a key that only the writer and the checks use.
+    private_path is true for a key that holds a path which `glossary_and_adrs` can keep out of git."""
+    check: RepoCheck
+    default: object
+    readings: tuple[Reading, ...]
+    private_path: bool
+
+
+@dataclass(frozen=True)
+class AppKey:
+    """Everything the settings reader knows of one key of an app entry. check takes the app's label, the key and
+    the whole entry, and gives the problems that the writer refuses the key for, from the key alone; what keys hold
+    against each other is a rule of APP_RULES. read gives the App's field from the stored value, or None when the value is missing or wrong, and default
+    is the field then."""
+    check: AppCheck
+    default: object
+    read: Callable[[object], object]
+
+    def field_of(self, stored: object) -> object:
+        read = self.read(stored)
+        return self.default if read is None else read
+
+
+IS_A_REPO_PATH = must_be(is_repo_path, "a path inside the repo, relative to its root")
+
+
+# The keys are in the order their problems are told and the writer stores them: those the human must give, then
+# those with a default.
+REPO_KEYS: dict[str, RepoKey] = {
+    "lap_test_scope": RepoKey(must_be(lambda value: value in TEST_SCOPES, f"one of {', '.join(TEST_SCOPES)}"),
+                              GIVEN, (), False),
+    "worker_commands": RepoKey(must_be(is_list_of_commands, "a list of commands"), GIVEN,
+                               (Reading("worker_commands",
+                                        lambda stored: tuple(each for each in list_of(stored.get("worker_commands"))
+                                                             if isinstance(each, str))),), False),
+    "slot_use": RepoKey(must_be(text_or_null, "text or null"), GIVEN,
+                        (Reading("slot_use", lambda stored: text_of(stored.get("slot_use"))),), False),
+    "lap_limit": RepoKey(must_be(is_positive_whole, "a whole number above zero"), GIVEN,
+                         (Reading("lap_limit", lambda stored: stored["lap_limit"]
+                                  if is_positive_whole(stored.get("lap_limit")) else 0),), False),
+    "apps": RepoKey(lambda key, value: apps_problems(value), GIVEN,
+                    (Reading("apps", held_apps), Reading("app_problems", held_app_problems)), False),
+    "glossary": RepoKey(IS_A_REPO_PATH, "GLOSSARY.md", (), True),
+    "adrs": RepoKey(IS_A_REPO_PATH, "docs/adr", (), True),
+    GLOSSARY_AND_ADRS: RepoKey(must_be(lambda value: value in (COMMITTED, PRIVATE), f"one of {COMMITTED}, {PRIVATE}"),
+                               COMMITTED, (Reading("private_docs", private_doc_paths),), False),
+    RULE_CONFLICTS: RepoKey(lambda key, value: rule_conflicts_problems(value), [], (), False),
+    LIZARD_LIMITS: RepoKey(lambda key, value: lizard_limits_problems(value), DEFAULT_LIZARD_LIMITS,
+                           (Reading("lizard_limits", lizard_limits_of),), False),
+    COMMIT_ATTRIBUTION: RepoKey(must_be(lambda value: isinstance(value, bool), "true or false"), False,
+                                (Reading("commit_attribution",
+                                         lambda stored: stored.get(COMMIT_ATTRIBUTION) is True),), False),
+}
+GIVEN_KEYS = [key for key, spec in REPO_KEYS.items() if spec.default is GIVEN]
+DEFAULTS = {key: spec.default for key, spec in REPO_KEYS.items() if spec.default is not GIVEN}
+DOC_PATH_KEYS = [key for key, spec in REPO_KEYS.items() if spec.private_path]
+DOCS_DEFAULTS = {key: DEFAULTS[key] for key in (*DOC_PATH_KEYS, GLOSSARY_AND_ADRS)}
+
+
+def require_readings_to_match_settings() -> None:
+    """Settings gets one field for each reading of REPO_KEYS, and path besides, so a typo in a reading's field or a
+    field no key feeds stops the import, not the first read."""
+    read = sorted(reading.field for spec in REPO_KEYS.values() for reading in spec.readings)
+    held = sorted(each.name for each in fields(Settings) if each.name != "path")
+    if read != held:
+        raise RuntimeError(f"the readings of REPO_KEYS {read} are not the fields of Settings {held}")
+
+
+require_readings_to_match_settings()
+
+# The keys are in the order their problems are told.
+APP_KEYS: dict[str, AppKey] = {
+    "name": AppKey(name_problems, "", name_of),
+    "kind": AppKey(kind_problems, None, text_of),
+    "way_in": AppKey(given_text_or_null("it has none", "a command"), None, text_of),
+    "build": AppKey(given_text_or_null("it has none", "a command"), None, text_of),
+    "run": AppKey(given_text_or_null("it has none", "a command"), None, text_of),
+    "acceptance": AppKey(acceptance_problems, None, text_of),
+    "spec_command": AppKey(spec_command_problems, None, text_of),
+    "spec_target": AppKey(spec_target_problems, None, text_of),
+    "spec_seconds_limit": AppKey(seconds_limit_problems, None, limit_of),
+    "suite_seconds_limit": AppKey(seconds_limit_problems, None, limit_of),
+    "test": AppKey(given_text_or_null("the app has no test command", "text"), None, text_of),
+    "test_target": AppKey(given_text_or_null("the app has no test command or its test takes no filter", "text"),
+                          None, text_of),
+    "test_full": AppKey(given_text_or_null("the full suite is the test command alone", "arguments"), None, text_of),
+    "hand_run": AppKey(hand_run_key_problems, (), hand_run_of),
+}
+
+# The rules that read across the keys of one entry, in the order their problems are told, after every key's own. A
+# rule takes the label, the entry and the problems found so far for each key and each earlier rule, and skips what a
+# key's own check already refused.
+APP_RULES: dict[str, AppRule] = {
+    TEST_COMMANDS_RULE: test_commands_problems,
+    "spec": spec_problems,
+    "hand_run_commands": hand_run_command_problems,
+}
