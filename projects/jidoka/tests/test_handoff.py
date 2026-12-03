@@ -299,45 +299,88 @@ class HandoffBudgetTests(HandoffCase):
                                           wall_seconds=0, outcome="done"))
         return home
 
-    def history(self, repo: str, tasks: int, task_dollars: float, pass_dollars: float) -> list:
-        """One finished epic of the repo: a row of task_dollars for each task, and one row of its passes."""
-        rows = [(repo, "past-epic", f"past-task-{number}", task_dollars) for number in range(tasks)]
-        return [*rows, (repo, "past-epic", None, pass_dollars)]
+    def history(self, repo: str, epic: str, tasks: int, task_dollars: float, stages_dollars: float | None) -> list:
+        """One epic of the repo: a row of task_dollars for each task, and one row of its own stages when
+        stages_dollars is given."""
+        rows = [(repo, epic, f"{epic}-task-{number}", task_dollars) for number in range(tasks)]
+        return [*rows, (repo, epic, None, stages_dollars)] if stages_dollars is not None else rows
+
+    def add_manager_row(self, home: Path, repo: str, epic: str, dollars: float) -> None:
+        """One row of the manager's request on the epic, which belongs to no task."""
+        sys.path.insert(0, str(PLUGIN / "scripts"))
+        import ledger
+        from prices import NO_TOKENS
+        ledger.write(home, ledger.Row(at=1, repo=repo, epic=epic, task=None, lap=None, stage=ledger.MANAGER_STAGE,
+                                      try_number=None, track=None, tier=None, harness=None, model=None, effort=None,
+                                      agent=None, used=NO_TOKENS, dollars=dollars, wall_seconds=0,
+                                      outcome=ledger.REQUEST_OUTCOME))
 
     def proposed_by(self, home: Path, epic: str) -> dict:
         done = self.handoff_in(home, "check", epic)
         self.assertEqual(0, done.returncode, done.stderr)
         return json.loads(done.stdout)["budget"]
 
-    def test_with_no_ledger_check_proposes_a_fixed_figure_for_each_task(self):
+    def test_with_no_ledger_check_proposes_a_fixed_figure_for_the_epic_and_one_for_each_task(self):
         epic, _ = self.new_epic_of(3)
 
-        self.assertEqual({"proposed": 45, "per_task": 15.0, "tasks": 3, "basis": "fixed"},
+        self.assertEqual({"proposed": 45, "per_epic": 15.0, "per_task": 10.0, "tasks": 3, "basis": "fixed"},
                          self.proposed_by(self.home, epic))
 
-    def test_with_enough_history_check_proposes_the_ledgers_spend_per_task_times_the_tasks(self):
-        home = self.home_with_ledger(self.history(str(self.repo), 6, 20.0, 60.0))
+    def test_with_enough_history_check_proposes_the_ledgers_cost_for_the_epic_plus_its_cost_for_each_task(self):
+        home = self.home_with_ledger(self.history(str(self.repo), "past", 6, 20.0, 60.0))
         epic, _ = self.new_epic_of(20)
 
-        self.assertEqual({"proposed": 600, "per_task": 30.0, "tasks": 20, "basis": "ledger"},
+        self.assertEqual({"proposed": 460, "per_epic": 60.0, "per_task": 20.0, "tasks": 20, "basis": "ledger"},
+                         self.proposed_by(home, epic))
+
+    def test_the_cost_for_the_epic_is_the_mean_over_the_epics_that_ran_their_own_stages(self):
+        home = self.home_with_ledger([*self.history(str(self.repo), "first", 3, 10.0, 20.0),
+                                      *self.history(str(self.repo), "second", 3, 10.0, 40.0),
+                                      *self.history(str(self.repo), "unfinished", 2, 10.0, None)])
+        epic, _ = self.new_epic_of(2)
+
+        self.assertEqual({"proposed": 50, "per_epic": 30.0, "per_task": 10.0, "tasks": 2, "basis": "ledger"},
+                         self.proposed_by(home, epic))
+
+    def test_an_epic_that_parked_in_its_laps_with_only_the_manager_spending_does_not_price_the_stages(self):
+        home = self.home_with_ledger(self.history(str(self.repo), "parked", 6, 4.0, None))
+        self.add_manager_row(home, str(self.repo), "parked", 1.0)
+        epic, _ = self.new_epic_of(2)
+
+        self.assertEqual({"proposed": 24, "per_epic": 15.0, "per_task": 4.17, "tasks": 2, "basis": "mixed"},
+                         self.proposed_by(home, epic))
+
+    def test_the_manager_s_spend_is_priced_for_each_task_with_the_laps_not_with_the_stages(self):
+        home = self.home_with_ledger(self.history(str(self.repo), "past", 6, 20.0, 60.0))
+        self.add_manager_row(home, str(self.repo), "past", 6.0)
+        epic, _ = self.new_epic_of(20)
+
+        self.assertEqual({"proposed": 480, "per_epic": 60.0, "per_task": 21.0, "tasks": 20, "basis": "ledger"},
                          self.proposed_by(home, epic))
 
     def test_the_proposal_rounds_up_to_a_whole_dollar(self):
-        home = self.home_with_ledger(self.history(str(self.repo), 6, 10.0, 5.0))
+        home = self.home_with_ledger(self.history(str(self.repo), "past", 6, 1.1, 2.25))
         epic, _ = self.new_epic_of(3)
 
-        self.assertEqual({"proposed": 33, "per_task": 10.83, "tasks": 3, "basis": "ledger"},
+        self.assertEqual({"proposed": 6, "per_epic": 2.25, "per_task": 1.1, "tasks": 3, "basis": "ledger"},
                          self.proposed_by(home, epic))
 
-    def test_a_ledger_with_too_few_tasks_gives_the_fixed_figure(self):
-        home = self.home_with_ledger(self.history(str(self.repo), 4, 100.0, 100.0))
+    def test_a_ledger_with_too_few_tasks_gives_the_fixed_figures(self):
+        home = self.home_with_ledger(self.history(str(self.repo), "past", 4, 100.0, 100.0))
         epic, _ = self.new_epic_of(2)
 
-        self.assertEqual({"proposed": 30, "per_task": 15.0, "tasks": 2, "basis": "fixed"},
+        self.assertEqual({"proposed": 35, "per_epic": 15.0, "per_task": 10.0, "tasks": 2, "basis": "fixed"},
+                         self.proposed_by(home, epic))
+
+    def test_a_ledger_with_laps_but_no_epic_stages_prices_the_laps_and_keeps_the_fixed_figure_for_the_epic(self):
+        home = self.home_with_ledger(self.history(str(self.repo), "past", 6, 20.0, None))
+        epic, _ = self.new_epic_of(2)
+
+        self.assertEqual({"proposed": 55, "per_epic": 15.0, "per_task": 20.0, "tasks": 2, "basis": "mixed"},
                          self.proposed_by(home, epic))
 
     def test_the_spend_of_another_repo_does_not_count(self):
-        home = self.home_with_ledger(self.history(self.ELSEWHERE, 6, 100.0, 100.0))
+        home = self.home_with_ledger(self.history(self.ELSEWHERE, "past", 6, 100.0, 100.0))
         epic, _ = self.new_epic_of(2)
 
         self.assertEqual("fixed", self.proposed_by(home, epic)["basis"])
@@ -416,7 +459,8 @@ class HandoffCheckTests(HandoffCase):
                                      "specs": []}],
                           "spec_task": "",
                           "unrun_notes": [],
-                          "budget": {"proposed": 15, "per_task": 15.0, "tasks": 1, "basis": "fixed"},
+                          "budget": {"proposed": 25, "per_epic": 15.0, "per_task": 10.0, "tasks": 1,
+                                     "basis": "fixed"},
                           "presets": PRESETS},
                          json.loads(done.stdout))
         self.assert_nothing_written(epic, [task], name)

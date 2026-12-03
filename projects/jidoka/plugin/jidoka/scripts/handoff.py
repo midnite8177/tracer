@@ -21,8 +21,9 @@ for each task from its Seams, and propose a Demo and a Seams section for each
 task that lacks one. It also prints `presets`, the factory rules of the
 bug-epic and improvement-epic presets, for the human to choose from, and
 `budget`, the budget it proposes (budget_proposal.py): `proposed`, whole
-dollars, `per_task`, `tasks` and `basis`, `ledger` when the repo's ledger gave
-the dollars for each task and `fixed` when the fixed figure did.
+dollars, `per_epic` (the epic's own stages, once), `per_task`, `tasks` and
+`basis`: `ledger` when the repo's ledger gave both dollars, `fixed` when fixed
+figures did, `mixed` when each gave one.
 
 The track rule: a task is proposed on the simple track when no holdout names
 it, its Seams section holds one line or one bullet, and the rest of its

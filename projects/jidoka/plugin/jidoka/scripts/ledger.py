@@ -248,24 +248,37 @@ def rows_of(home: Path, repo: str, epic: str) -> list[dict]:
 
 @dataclass(frozen=True)
 class History:
-    """What a repo's epics spent, at list price, and how many tasks ran for it. An epic with no task row adds
-    nothing, because its spend has no task to divide by."""
-    dollars: float
+    """What a repo's epics that ran laps spent, at list price, in three parts: the rows of their tasks' laps, with
+    the tasks they ran; the manager's rows, which grow with the laps; and the rows of the epic's own pass stages,
+    with the epics that have any of those rows with a price. The stage figure comes only from epics that ran laps
+    and then reached a pass stage: an epic that parked during its laps has manager rows but no pass-stage row, so it
+    does not count toward it, and an epic with no task row adds nothing to any part."""
+    lap_dollars: float
     tasks: int
+    manager_dollars: float
+    stages_dollars: float
+    stages_epics: int
 
 
 def history_of(home: Path, main_tree: Path) -> History:
-    """The spend of the repo's epics that have task rows, and the tasks they ran. A home with no ledger has none."""
+    """The spend of the repo's epics that have task rows, split into the task rows, the manager's rows and the rows
+    of the pass stages. A home with no ledger has none."""
     if not ledger_path(home).exists():
-        return History(0.0, 0)
+        return History(0.0, 0, 0.0, 0.0, 0)
     connection = connect(home)
     try:
-        found = connection.execute("SELECT COALESCE(SUM(dollars), 0.0), COUNT(DISTINCT task) FROM runs "
-                                   "WHERE repo = ? GROUP BY epic HAVING COUNT(DISTINCT task) > 0",
-                                   (str(main_tree),)).fetchall()
+        found = connection.execute(
+            "SELECT COALESCE(SUM(CASE WHEN task IS NOT NULL THEN dollars END), 0.0), COUNT(DISTINCT task), "
+            "COALESCE(SUM(CASE WHEN task IS NULL AND stage = ? THEN dollars END), 0.0), "
+            "COALESCE(SUM(CASE WHEN task IS NULL AND stage != ? THEN dollars END), 0.0) FROM runs "
+            "WHERE repo = ? GROUP BY epic HAVING COUNT(DISTINCT task) > 0",
+            (MANAGER_STAGE, MANAGER_STAGE, str(main_tree))).fetchall()
     finally:
         connection.close()
-    return History(round(sum(float(dollars) for dollars, _ in found), 6), sum(int(tasks) for _, tasks in found))
+    return History(round(sum(float(lap) for lap, _, _, _ in found), 6), sum(int(tasks) for _, tasks, _, _ in found),
+                   round(sum(float(manager) for _, _, manager, _ in found), 6),
+                   round(sum(float(stages) for _, _, _, stages in found), 6),
+                   sum(1 for _, _, _, stages in found if float(stages) > 0))
 
 
 def keep_total(home: Path, repo: str, epic: str, main_tree: Path) -> float:

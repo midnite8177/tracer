@@ -769,10 +769,13 @@ _Avoid_: Pool, quota group
 
 **Budget**:
 The most an epic may spend, in dollars at list price, before it parks.
-Handoff proposes one that grows with the epic's tasks: the ledger's spend
-per task in the repo, once the ledger holds five tasks, else 15 dollars per
-task, times the task count. The human accepts it or gives another, and it
-becomes the epic's `budget` rule.
+Handoff proposes one that grows with the epic's tasks. It is the cost of the epic's
+own stages once, plus the cost of a lap for each task times the task count.
+Each cost is what the repo's epics spent in the ledger, once the ledger holds
+five tasks, else a fixed figure, 15 dollars for the stages and 10 for each
+task. The cost of the stages is the mean over the epics that reached a pass
+stage, and the manager's spend counts with the laps, for each task. The human accepts the proposal or gives another, and it becomes the
+epic's `budget` rule.
 _Avoid_: Spend cap, limit, quota ("cap" counts tries)
 
 **Reserve**:

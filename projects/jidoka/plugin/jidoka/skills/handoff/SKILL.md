@@ -74,8 +74,10 @@ The skill folder is the directory that holds this SKILL.md. Pass
    with their settings and guidance, and ask which one fits this epic, or
    none.
    The `budget` the check printed is the most the epic may spend, at list
-   price: `proposed` dollars, `per_task` for each of `tasks` tasks. `basis`
-   says where `per_task` comes from, the repo's ledger or a fixed figure.
+   price: `proposed` dollars, `per_epic` once for the epic's own stages plus
+   `per_task` for each of `tasks` tasks. `basis` says where those two come
+   from: the repo's ledger, a fixed figure, or `mixed`, one of each. The
+   ledger prices the epic's stages only from epics that reached a pass stage.
    Show the budget with that basis, and ask the human to accept it or give
    another amount. The accepted amount goes to `take` as `--budget`.
    The human may also change any rule afterwards with the rules script:
