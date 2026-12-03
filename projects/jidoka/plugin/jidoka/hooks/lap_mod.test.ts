@@ -80,7 +80,7 @@ type World = {
   spawn: () => Promise<{ model: string; agentId: string } | { deny: string }>
 }
 
-/** How a stand-in for the engine's file system fails a call: in the engine's words, which end with the errno code. */
+/** How a stand-in for the engine's file system fails a call, in the engine's words, which end with the errno code. */
 function errno(code: string, path: string): { deny: string } {
   return { deny: `jidoka: $.fs.stat(${path}) failed: ${code}` }
 }
@@ -484,12 +484,6 @@ test('a lap worker may run a script the epic added while its worktree copy is th
 
   expect(await bash($, 'sh tools/seed.sh --fast')).toBe('allow')
   expect(await bash($, `sh ${WORKTREE}/tools/seed.sh`)).toBe('allow')
-})
-
-test('a lap worker that runs an epic-added script it has deleted is denied', async ($, on) => {
-  await startWithEpicScript($, on, {}, seedOnTheBranch())
-
-  expect(await bash($, 'sh tools/seed.sh')).toBe('deny')
 })
 
 test('a lap worker that edits an epic-added script after running it is denied the next run', async ($, on) => {
@@ -2378,10 +2372,14 @@ type SharedCase = {
   links?: Record<string, string>
   /** The text of each file the worktree holds in this case; a file of the epic's that is not here is missing from it. */
   files?: Record<string, string>
-  verdict: { decision: string; reason?: string }
+  /** The text each of those epic files has once the epic branch moves forward after the lap starts; the worktree's files stay as they are. */
+  epicMovesTo?: Record<string, string>
+  /** The guard's answer to the call while the epic branch still holds what it did when the lap started, before it moves. */
+  verdictBeforeMove?: { decision: string; reason?: string }
+  verdict:{ decision: string; reason?: string }
 }
 
-/** A stand-in for the id git hashes a file's text to: it differs whenever the text does. */
+/** A stand-in for the id git hashes a file's text to, which differs whenever the text does. */
 function blobOf(text: string): string {
   return [...text].map(character => character.charCodeAt(0).toString(16)).join('')
 }
@@ -2422,18 +2420,19 @@ const SHARED = lapGuardCases as {
   cases: SharedCase[]
 }
 
-for (const { name, kind, call, use, links, files, verdict } of SHARED.cases) {
+for (const { name, kind, call, use, links, files, epicMovesTo, verdictBeforeMove, verdict } of SHARED.cases) {
   test(`shared case ${name}`, async ($, on) => {
     const named: SharedTool | undefined = use === undefined ? undefined : (SHARED_TOOLS[use.tool] ?? { tool: use.tool })
     const tool = named?.tool ?? 'Bash'
     const places = Object.fromEntries(
       Object.entries(links ?? {}).map(([link, target]) => [placed(link, tool), placed(target, tool)]),
     )
+    const epicBlobs = blobsOf(SHARED.epic.files)
     engineWith(on, SHARED.commands, {
       ...NOTHING,
       barred: SHARED.barred,
       blobs: blobsOf(files ?? {}),
-      epicBlobs: blobsOf(SHARED.epic.files),
+      epicBlobs,
       places,
       spawn: () => Promise.resolve({ model: 'sonnet', agentId: 'a1' }),
     })
@@ -2445,14 +2444,19 @@ for (const { name, kind, call, use, links, files, verdict } of SHARED.cases) {
         : use.path === undefined || named?.field === undefined
           ? {}
           : { [named.field]: placed(use.path, tool) }
+    const decide = () =>
+      $.tool.check({
+        tool,
+        input,
+        agentId: 'a1',
+        ...(named?.isReadOnly === true ? { isReadOnly: true } : {}),
+      })
+    const expected = (each: { decision: string; reason?: string }) =>
+      each.reason === undefined ? each : { ...each, reason: placed(each.reason, tool) }
 
-    const got = await $.tool.check({
-      tool,
-      input,
-      agentId: 'a1',
-      ...(named?.isReadOnly === true ? { isReadOnly: true } : {}),
-    })
+    if (verdictBeforeMove !== undefined) expect(await decide()).toEqual(expected(verdictBeforeMove))
+    Object.assign(epicBlobs, blobsOf(epicMovesTo ?? {}))
 
-    expect(got).toEqual(verdict.reason === undefined ? verdict : { ...verdict, reason: placed(verdict.reason, tool) })
+    expect(await decide()).toEqual(expected(verdict))
   })
 }

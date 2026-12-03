@@ -97,18 +97,24 @@ class ProfileGuardTests(unittest.TestCase):
                 outside = folder.parent / "outside"
                 outside.mkdir(parents=True, exist_ok=True)
                 folder.mkdir(parents=True, exist_ok=True)
-                fixture.write_guard_record_of(self.home, folder, case["kind"], CASES["commands"], CASES["barred"])
                 places = {"worktree": str(folder), "outside": str(outside), "tool": tool_of(case)["name"]}
                 for link, target in case.get("links", {}).items():
                     self.link(Path(placed(link, places)), Path(placed(target, places)))
                 self.put_files_beside_the_epic_branch(folder, case.get("files", {}))
+                fixture.write_guard_record_of(self.home, folder, case["kind"], CASES["commands"], CASES["barred"])
+                if "verdictBeforeMove" in case:
+                    self.assert_answers(self.verdict_of(case["verdictBeforeMove"], places),
+                                        self.guard(self.shared_call(folder, case, places)))
+                self.move_the_epic_branch_forward(folder, case.get("epicMovesTo", {}))
 
                 done = self.guard(self.shared_call(folder, case, places))
 
-                expected = case["verdict"]
-                if "reason" in expected:
-                    expected = {**expected, "reason": placed(expected["reason"], places)}
-                self.assert_answers(expected, done)
+                self.assert_answers(self.verdict_of(case["verdict"], places), done)
+
+    def verdict_of(self, verdict: dict, places: dict) -> dict:
+        if "reason" in verdict:
+            return {**verdict, "reason": placed(verdict["reason"], places)}
+        return verdict
 
     def put_files_beside_the_epic_branch(self, folder: Path, files: dict) -> None:
         """Makes `folder` a git repo whose epic branch holds the table's epic files, once, then leaves the folder
@@ -121,12 +127,26 @@ class ProfileGuardTests(unittest.TestCase):
                 (folder / path).write_text(text, encoding="utf-8")
             fixture.run(["git", "add", "--", *epic["files"]], folder)
             fixture.run(["git", "commit", "-q", "-m", "epic files"], folder)
-            fixture.run(["git", "branch", epic["branch"]], folder)
+        fixture.run(["git", "branch", "-f", epic["branch"], "HEAD"], folder)
         for path in epic["files"]:
             (folder / path).unlink(missing_ok=True)
         for path, text in files.items():
             (folder / path).parent.mkdir(parents=True, exist_ok=True)
             (folder / path).write_text(text, encoding="utf-8")
+
+    def move_the_epic_branch_forward(self, folder: Path, files: dict) -> None:
+        """Commits `files` onto the epic branch from a second worktree, so the branch moves past what `folder` holds
+        and `folder`'s own files and index stay as they are."""
+        if not files:
+            return
+        moved = folder.parent / "epic-branch-worktree"
+        fixture.run(["git", "worktree", "add", "-q", str(moved), CASES["epic"]["branch"]], folder)
+        for path, text in files.items():
+            (moved / path).parent.mkdir(parents=True, exist_ok=True)
+            (moved / path).write_text(text, encoding="utf-8")
+        fixture.run(["git", "add", "--", *files], moved)
+        fixture.run(["git", "commit", "-q", "-m", "epic moves on"], moved)
+        fixture.run(["git", "worktree", "remove", "--force", str(moved)], folder)
 
     def test_a_relative_call_to_an_epic_added_script_from_a_subfolder_is_allowed_only_for_the_file_it_names(self):
         folder = self.root / "subfolder-repo" / ".worktrees" / "lap-t1"

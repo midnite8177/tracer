@@ -687,6 +687,18 @@ export const lapGuardCases = {
       }
     },
     {
+      "name": "AnEpicAddedScriptTheEpicBranchHasMovedPastIsDeniedWhileTheWorktreeCopyIsUnchanged",
+      "kind": "lap",
+      "call": "sh tools/seed.sh",
+      "files": { "tools/seed.sh": "echo seeded\n" },
+      "epicMovesTo": { "tools/seed.sh": "echo seeded again\n" },
+      "verdictBeforeMove": { "decision": "allow" },
+      "verdict": {
+        "decision": "deny",
+        "reason": "jidoka: `sh tools/seed.sh` is off jidoka's lists for lap workers. Find another way, or park the task with a question that names this call."
+      }
+    },
+    {
       "name": "AnEpicAddedScriptRunInTheSameCallThatMovesAFileOverItIsDenied",
       "kind": "lap",
       "call": "mv evil.sh tools/seed.sh && sh tools/seed.sh",
