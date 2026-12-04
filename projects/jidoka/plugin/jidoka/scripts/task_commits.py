@@ -5,8 +5,8 @@ after them (the test cleanup, the tidy, the fix worker). Each task's commit is f
 wrote in the task's close reason. Each path the epic changed belongs to the last task commit that touched it; a path
 no task commit touched belongs to the last task commit. A commit on main carries its task's message and holds each
 path it owns as the epic's final tree has it, and each path another task commit owns later as that task commit left
-it, so the last commit's tree is the tree the epic branch merged onto main would have. A task commit whose subject ends
-in an ellipsis is refused with the task's id, since that is how a title cut to length ends.
+it, so the last commit's tree is the tree the epic branch merged onto main would have. A task commit whose subject is a
+fragment, such as one that ends in an ellipsis, is refused with the task's id.
 """
 from __future__ import annotations
 
@@ -15,9 +15,8 @@ from pathlib import Path
 
 from commands import MAIN_REF, capture, run
 from epic_reader import child_ids, shown_beads
+from report_text import is_fragment
 from settings_reader import Settings
-
-ELLIPSIS = "..."
 
 
 @dataclass(frozen=True)
@@ -39,10 +38,10 @@ def merged_task_commits(epic: str, branch: str, main_tree: Path) -> list[TaskCom
 
 
 def refuse_a_cut_off_subject(message: str, task: str, error: type[Exception]) -> None:
-    """Refuses a message whose subject ends in an ellipsis, which is how a title cut to length ends, and names the task
-    whose commit holds it."""
+    """Refuses a message whose subject is a fragment, such as one that ends in an ellipsis, which is how a title cut to
+    length ends, and names the task whose commit holds it."""
     subject = message.strip().splitlines()[0] if message.strip() else ""
-    if subject.endswith(ELLIPSIS):
+    if is_fragment(subject):
         raise error(f"the commit of task {task} has the subject {subject!r}, which ends cut off, so nothing landed. "
                     f"Reword that commit on the epic branch, or give {task} a whole title, and run the gate again")
 

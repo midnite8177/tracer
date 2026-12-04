@@ -65,7 +65,7 @@ from epic_branch import required_head
 from epic_task import FoundWork, file_found_outside, paths_in
 from pass_support import (MAIN_BRANCH, Committed, Narrowed, PassError, Stage, StageToRun, accepts_any_change, epic_files,
                           every_file, keep_every_file, worktree_at)
-from report_text import TITLE_LIMIT, ReportError, listed_report, located_texts, optional_text, place_of
+from report_text import TITLE_LIMIT, ReportError, is_fragment, listed_report, located_texts, optional_text, place_of
 from settings_reader import Settings
 from worktrees import remove_worktree, stage_worktree
 
@@ -250,6 +250,9 @@ def refuse_a_title_that_cannot_head_a_task(found: Finding, where: str) -> None:
     if len(found.title) > TITLE_LIMIT:
         raise ReviewError(f"the title of {where} is {len(found.title)} characters, and a large finding is filed as a "
                           f"task under its title, so it must be a whole sentence of at most {TITLE_LIMIT} characters")
+    if is_fragment(found.title):
+        raise ReviewError(f"the title of {where} is {found.title!r}, which stops before it says its point, and a large "
+                          "finding is filed as a task under its title, so it must be a whole sentence")
     named = [] if found.file is None else [path for path in paths_in(found.place) if path in found.title]
     if named:
         raise ReviewError(f"the title of {where} names the file {named[0]}, and a large finding is filed as a task "

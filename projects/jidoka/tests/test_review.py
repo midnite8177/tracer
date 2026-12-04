@@ -496,6 +496,19 @@ class LargeFindingTests(ReviewCase):
         self.assertIn("finding 1 of the spec lane's report", done.stderr)
         self.assertIn("80", done.stderr)
 
+    def test_a_large_finding_whose_title_is_a_fragment_or_a_noun_phrase_is_refused_and_nothing_is_filed(self):
+        for title in ("The protocol driver that", "The protocol driver"):
+            with self.subTest(title=title):
+                epic, printed = self.finish_epic_at_the_review()
+                self.write_lanes(printed, {"spec": [{**self.LARGE["spec"][0], "title": title}]})
+
+                done = self.report_review(epic)
+
+                self.assertEqual(1, done.returncode)
+                self.assertIn("finding 1 of the spec lane's report", done.stderr)
+                self.assertIn(title, done.stderr)
+                self.assertIn("whole sentence", done.stderr)
+
     def test_a_large_finding_whose_title_names_its_file_is_refused(self):
         epic, printed = self.finish_epic_at_the_review()
         self.write_lanes(printed, {"spec": [{**self.LARGE["spec"][0], "title": f"Split the module in {BUILT_FILE}"}]})
