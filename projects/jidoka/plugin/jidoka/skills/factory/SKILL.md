@@ -380,9 +380,12 @@ the printed route, native Sonnet, with the prompt of a native batch.
      because the scheduler writes the situation line and the diagram from
      the denial and the cause, and its `why` is a list of short steps that
      give the worker's reasons for its pick, which go on the recommended
-     card. The human's answer names one list by opening a comment with
-     its name, and the scheduler puts the pattern on it before the next
-     lap, so the next lap's mod allows the call. Any other answer is
+     card. The scheduler keeps only `none` for every cause but `off-lists`
+     and `unreadable-delete`, because the lap mod judges those paths before
+     it reads a list, so no list can allow the call. The human's answer
+     names one list by opening a comment with its name, and the scheduler
+     puts the pattern on it before the next lap, so the next lap's mod
+     allows the call. Any other answer is
      `none`: the pattern goes on no list, and the worker reads the
      comment and carries on without the call. When the answer arrives for
      a call the worker asked about, the worker runs it.

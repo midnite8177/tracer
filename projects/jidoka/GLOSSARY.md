@@ -989,7 +989,11 @@ allows the call. Any other answer is `none`: the pattern goes on no list,
 and the next lap's build carries the comment. Jidoka writes each option's
 card in ordinary words: the change the list makes, what the worker does
 next with the denied call, and the list's name as the answer word the
-human types. It also writes the situation line, what the worker tried and
+human types. The lap mod judges the paths of a delete, a new folder or a
+move before it reads any list, so for every cause but `off-lists` and
+`unreadable-delete` no list can allow the call: the question then offers
+`none` alone and says so, and whatever the human's comment opens with, the
+answer is `none`. It also writes the situation line, what the worker tried and
 the rule that stopped it, and the four-step diagram of the task, the call,
 the denial and the park; the page and the comment carry no raw denial
 text. The worker's reasons for its pick go on the recommended card.
