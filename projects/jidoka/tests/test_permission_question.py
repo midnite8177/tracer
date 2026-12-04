@@ -295,7 +295,7 @@ class PermissionSituationTests(PermissionCase):
     def asked_rm(self) -> tuple[str, str]:
         _, task = self.new_task()
         done = self.ask(task, call=self.RM_CALL, pattern="rm", cause="outside-worktree", shown=self.RAW_DENIAL,
-                        why=self.REASONS, found="The build deletes a file that nothing reads.")
+                        why=self.REASONS, found="The build deletes a file that nothing reads.", recommended="none")
         self.assertEqual(0, done.returncode, done.stderr)
         return task, next((self.home / "pages").rglob("*.html")).read_text(encoding="utf-8")
 
@@ -401,6 +401,105 @@ class PermissionSituationTests(PermissionCase):
                 self.assertIn(said, page)
                 self.assertIn(said, self.question_text(task))
                 self.assertNotIn(f"Workers may not run {pattern}", page)
+
+    NO_LIST_CAUSES = ["outside-worktree", "placed-outside-worktree", "inside-acceptance-folder",
+                      "holds-acceptance-folder", "acceptance-folders-unread"]
+
+    def test_a_denial_that_judges_paths_offers_only_the_answer_that_changes_no_list(self):
+        for cause in self.NO_LIST_CAUSES:
+            with self.subTest(cause=cause):
+                _, task = self.new_task()
+
+                done = self.ask(task, call="mv -f src/Old.cs /tmp/Old.cs", pattern="mv", cause=cause)
+
+                self.assertEqual(0, done.returncode, done.stderr)
+                page = next(text for path in (self.home / "pages").rglob("*.html")
+                            if task in (text := path.read_text(encoding="utf-8")))
+                cards = re.findall(r'(?s)<article class="option[^"]*">(.*?)</article>', page)
+                self.assertEqual(1, len(cards))
+                self.assertEqual(["none"], re.findall(r'<code class="answer-word">([^<]*)</code>', cards[0]))
+                text = self.question_text(task)
+                self.assertEqual(1, len([line for line in text.splitlines() if line.startswith("- ")]))
+                self.assertIn("Answer word: none.", text)
+                self.assertIn("Recommended: none (100%).", text)
+                metadata = self.shown(task)["metadata"]
+                self.assertEqual(["none"], [option["name"] for option in json.loads(metadata["question.options"])])
+                self.assertEqual("none", metadata["question.recommended"])
+
+    def test_a_denial_that_judges_paths_says_no_list_can_allow_the_call_and_does_not_ask_to_allow_it(self):
+        _, task = self.new_task()
+
+        done = self.ask(task, call="mv -f src/Old.cs /tmp/Old.cs", pattern="mv", cause="placed-outside-worktree")
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        text = self.question_text(task)
+        self.assertNotIn("May lap workers run mv?", text)
+        self.assertNotIn("no worker may run mv", text)
+        self.assertIn("No list can allow it", text)
+
+    def test_the_workers_reasons_for_a_list_are_not_shown_on_the_card_of_the_only_answer(self):
+        _, task = self.new_task()
+
+        done = self.ask(task, call=self.RM_CALL, pattern="rm", cause="outside-worktree", why=self.REASONS,
+                        recommended="repo")
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        html = next((self.home / "pages").rglob("*.html")).read_text(encoding="utf-8")
+        for reason in self.REASONS:
+            self.assertNotIn(reason, html)
+            self.assertNotIn(reason, self.question_text(task))
+        self.assertNotIn("question.reason", self.shown(task)["metadata"])
+
+    def test_a_report_that_lists_none_alone_for_a_denial_that_judges_paths_is_accepted(self):
+        _, task = self.new_task()
+
+        done = self.ask(task, call=self.RM_CALL, pattern="rm", cause="outside-worktree",
+                        options=[{"name": "none", "confidence": 100}], recommended="none")
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        metadata = self.shown(task)["metadata"]
+        self.assertEqual(["none"], [option["name"] for option in json.loads(metadata["question.options"])])
+
+    def test_a_report_that_lists_none_alone_for_a_call_off_the_lists_is_refused(self):
+        _, task = self.new_task()
+
+        done = self.ask(task, options=[{"name": "none", "confidence": 100}], recommended="none")
+
+        self.assertEqual(1, done.returncode)
+        self.assertIn("the options of a permission question must be the four answers", done.stderr)
+        self.assertEqual([], self.comments(task))
+
+    def test_a_comment_that_opens_with_a_list_word_puts_nothing_on_a_list_when_none_alone_was_offered(self):
+        epic, task = self.new_task()
+        self.ask(task, call=self.RM_CALL, pattern="rm", cause="outside-worktree")
+        self.human_answers(task, "Repo layout says the file stays, so go on without it.")
+
+        done = self.answer(task)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual({"task": task, "list": "none", "pattern": "rm", "changed": False}, json.loads(done.stdout))
+        self.assertNotIn("rm", self.settings_shown()["worker_commands"])
+        self.assertNotIn("extra_commands", self.rules_shown(epic)["settings"])
+        self.assertNotIn("rm", self.built_in_additions())
+
+    def test_two_comments_that_open_with_different_list_words_are_no_conflict_when_none_alone_was_offered(self):
+        _, task = self.new_task()
+        self.ask(task, call=self.RM_CALL, pattern="rm", cause="outside-worktree")
+        self.human_answers(task, "Epic things aside, go on without it.", "Repo stays as it is.")
+
+        done = self.answer(task)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual("none", json.loads(done.stdout)["list"])
+
+    def test_a_delete_whose_paths_cannot_be_told_still_offers_the_three_lists_and_none(self):
+        _, task = self.new_task()
+
+        done = self.ask(task, call="rm src/*.cs", pattern="rm", cause="unreadable-delete")
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        lines = [line for line in self.question_text(task).splitlines() if line.startswith("- ")]
+        self.assertEqual(4, len(lines))
 
     def test_a_report_with_no_cause_or_an_unknown_one_is_refused_and_parks_nothing(self):
         _, task = self.new_task()

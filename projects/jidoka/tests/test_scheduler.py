@@ -277,6 +277,18 @@ class SchedulerCase(unittest.TestCase):
         [action] = self.next_printed(epic)["actions"]
         return OpenLap(epic, task, branch, Path(action["worktree"]))
 
+    def open_one_bug_lap(self, area: str) -> OpenLap:
+        epic = self.new_epic()
+        type(self).count += 1
+        task = self.create(f"A card reader drops the last digit {self.count}", "--type=bug", "--parent", epic,
+                           "--description", ONE_SEAM)
+        branch = self.hand_off(epic, {task: area})
+        [action] = self.next_printed(epic)["actions"]
+        return OpenLap(epic, task, branch, Path(action["worktree"]))
+
+    def leave_a_commit_subject(self, lap: OpenLap, subject: object) -> None:
+        self.leave_in(lap.worktree, ".scratch/build-notes.json", json.dumps({"commit_subject": subject}))
+
     def commit_on_epic_branch(self, branch: str, name: str, text: str) -> str:
         """Commits one file on the epic branch, as another lap's merge would, and returns its new head."""
         type(self).count += 1
@@ -893,6 +905,78 @@ class BuildCommitTests(SchedulerCase):
         self.assertEqual(epic_head, git(self.repo, "rev-parse", f"{lap.epic_branch}~1"))
         self.assertEqual(f"{title}\n{JEFF}", git(self.repo, "log", "-1", "--format=%s%n%an", lap.epic_branch))
         self.assertEqual(["card.txt", "reader/card.py"], self.files_of(lap.epic_branch))
+
+    def assert_one_build_try(self, lap: OpenLap) -> None:
+        self.assertEqual(("build", 1), (self.metadata(lap.task)["lap.stage"], self.metadata(lap.task)["lap.tries"]))
+
+    def test_a_bug_s_done_build_merges_as_one_commit_under_the_subject_its_notes_give(self):
+        lap = self.open_one_bug_lap("till")
+        self.leave_in(lap.worktree, "card.txt", "built\n")
+        self.leave_a_commit_subject(lap, "The card reader keeps the last digit of a card number")
+
+        self.build_done(lap.epic, lap.task)
+
+        self.assertEqual("closed", self.shown(lap.task)["status"])
+        self.assertEqual("The card reader keeps the last digit of a card number",
+                         git(self.repo, "log", "-1", "--format=%s", lap.epic_branch))
+
+    def test_a_bug_s_build_whose_notes_give_no_commit_subject_counts_a_try_and_commits_nothing(self):
+        lap = self.open_one_bug_lap("till")
+        epic_head = git(self.repo, "rev-parse", lap.epic_branch)
+        self.leave_in(lap.worktree, "card.txt", "built\n")
+
+        self.build_done(lap.epic, lap.task)
+
+        self.assert_one_build_try(lap)
+        self.assertTrue(any("commit_subject" in text and "the build notes are unusable" in text
+                            for text in self.texts(lap.task)))
+        self.assertFalse(any("could not be posted" in text for text in self.texts(lap.task)))
+        self.assertEqual(epic_head, git(self.repo, "rev-parse", lap.epic_branch))
+        self.assertEqual(epic_head, git(lap.worktree, "rev-parse", "HEAD"))
+
+    def test_a_bug_s_commit_subject_that_repeats_its_title_counts_a_try(self):
+        lap = self.open_one_bug_lap("till")
+        self.leave_in(lap.worktree, "card.txt", "built\n")
+        self.leave_a_commit_subject(lap, self.shown(lap.task)["title"])
+
+        self.build_done(lap.epic, lap.task)
+
+        self.assert_one_build_try(lap)
+        self.assertTrue(any("title" in text for text in self.texts(lap.task)))
+
+    def test_a_bug_s_commit_subject_that_is_a_fragment_or_spans_lines_counts_a_try(self):
+        subjects = ("The card reader keeps the digit that", "The card reader keeps the digit\n\nIt did not.",
+                    "The card reader digit")
+        for index, subject in enumerate(subjects):
+            with self.subTest(subject=subject):
+                lap = self.open_one_bug_lap(f"till-{index}")
+                self.leave_in(lap.worktree, "card.txt", "built\n")
+                self.leave_a_commit_subject(lap, subject)
+
+                self.build_done(lap.epic, lap.task)
+
+                self.assert_one_build_try(lap)
+
+    def test_a_task_that_is_not_a_bug_still_merges_under_its_title_whatever_its_notes_say(self):
+        lap = self.open_one_lap()
+        self.leave_in(lap.worktree, "card.txt", "built\n")
+        self.leave_a_commit_subject(lap, "The card reader reads a card")
+
+        self.build_done(lap.epic, lap.task)
+
+        self.assertEqual(self.shown(lap.task)["title"], git(self.repo, "log", "-1", "--format=%s", lap.epic_branch))
+
+    def test_a_bug_s_build_that_committed_its_own_work_and_left_a_clean_tree_gives_that_commit_the_subject(self):
+        lap = self.open_one_bug_lap("till")
+        self.commit_in(lap.worktree, "card.txt", "built\n")
+        self.leave_a_commit_subject(lap, "The card reader keeps the last digit of a card number")
+
+        self.build_done(lap.epic, lap.task)
+
+        self.assertEqual("closed", self.shown(lap.task)["status"])
+        self.assertEqual("The card reader keeps the last digit of a card number",
+                         git(self.repo, "log", "-1", "--format=%s", lap.epic_branch))
+        self.assertEqual(["card.txt"], self.files_of(lap.epic_branch))
 
     def test_the_scratch_folder_stays_out_of_the_commit_of_the_build_s_work(self):
         lap = self.open_one_lap()
@@ -2002,6 +2086,31 @@ class DiscoveredWorkTests(SchedulerCase):
 
         self.assertEqual(["card.txt", "reader.txt"],
                          sorted(git(lap.worktree, "show", "--format=", "--name-only", "HEAD").splitlines()))
+
+    def test_the_work_a_reopened_bug_left_uncommitted_is_not_committed_under_the_bug_s_title(self):
+        lap = self.open_one_bug_lap("till")
+        self.leave_in(lap.worktree, "card.txt", "half built\n")
+
+        self.block_until_the_new_task_merges(lap, "card.txt")
+
+        subject = git(lap.worktree, "log", "-1", "--format=%s")
+        self.assertNotEqual(self.shown(lap.task)["title"], subject)
+        self.assertEqual(["card.txt"], git(lap.worktree, "show", "--format=", "--name-only", "HEAD").splitlines())
+
+    def test_a_reopened_bug_whose_resumed_build_leaves_a_clean_tree_merges_under_the_subject_its_notes_give(self):
+        lap = self.open_one_bug_lap("till")
+        self.leave_in(lap.worktree, "card.txt", "half built\n")
+        self.block_until_the_new_task_merges(lap, "card.txt")
+        self.reconcile(lap.worktree, lap.epic_branch, "card.txt", "both cards\n")
+        self.build_done(lap.epic, lap.task)
+        self.leave_a_commit_subject(lap, "The card reader keeps the last digit of a card number")
+
+        merged = self.build_done(lap.epic, lap.task)
+
+        self.assertEqual([], self.lap_actions(merged))
+        self.assertEqual("closed", self.shown(lap.task)["status"])
+        self.assertEqual("The card reader keeps the last digit of a card number",
+                         git(self.repo, "log", "-1", "--format=%s", lap.epic_branch))
 
     def test_a_reopened_task_whose_merge_worker_reconciles_it_goes_back_to_the_build_and_merges_when_the_build_is_done(
             self):

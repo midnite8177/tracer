@@ -51,7 +51,16 @@ report adds three keys:
            be read, and `off-lists` when the call is off the lists.
 Its options are exactly the three lists, `epic` (the epic's factory rules),
 `repo` (the repo settings' worker commands) and `built-in` (the built-in
-list's additions on this machine), and `none`, which changes no list.
+list's additions on this machine), and `none`, which changes no list. The
+lap mod judges a delete, a new folder or a move by where its paths land before
+it reads any list, so for every cause but `off-lists` and `unreadable-delete`
+no list can allow the call: the question then offers `none` alone, recommends
+it at 100%, and says that no list can allow the call. The report of such a
+cause may list `none` alone; if it lists the four answers, jidoka drops the
+three lists, and keeps the worker's reasons only when the worker recommended
+`none`. The answer to such a question is `none` whatever the human's comment
+opens with, because the lists the question offered are read back from the
+task's `question.options`.
 
 permission_question.py writes everything else of a permission question from
 the denial, so the report needs no `question`, and reads which list the
@@ -263,6 +272,12 @@ def denied_of(report: dict, option_names: list[str]) -> permission_question.Deni
         raise QuestionError(str(error)) from error
 
 
+def least_options_of(report: dict) -> int:
+    """How many options the report must hold: a permission question's report may offer `none` alone, and any other
+    question has at least LEAST_OPTIONS."""
+    return 1 if "call" in report or "pattern" in report else LEAST_OPTIONS
+
+
 def read_report(scratch: Path) -> Report:
     """The question report in the lap's scratch folder; raises QuestionError when it is missing or unusable."""
     path = scratch / QUESTION_REPORT
@@ -270,8 +285,9 @@ def read_report(scratch: Path) -> Report:
     if not isinstance(report, dict):
         raise QuestionError(f"the question report {path} must be a JSON object")
     raw_options = report.get("options")
-    if not isinstance(raw_options, list) or len(raw_options) < LEAST_OPTIONS:
-        raise QuestionError(f"the question report {path} must hold at least {LEAST_OPTIONS} options")
+    if not isinstance(raw_options, list) or len(raw_options) < least_options_of(report):
+        raise QuestionError(f"the question report {path} must hold at least {least_options_of(report)} "
+                            f"option{'' if least_options_of(report) == 1 else 's'}")
     options = tuple(option_of(raw) for raw in raw_options)
     names = [option.name for option in options]
     if len(set(names)) != len(names):
@@ -303,14 +319,13 @@ def ordinary_question(report: Report) -> Question:
 def asked_permission(report: Report, denied: permission_question.Denied, task: str) -> Question:
     """The question of a permission question's report, which jidoka writes from the denial: its sentence, its
     situation line, its diagram and its option cards. The worker's `shown` and `next` are dropped."""
-    reason = " ".join(report.why) if report.why else None
-    options = tuple(permission_question.permission_option(option.name, option.confidence, denied.denial,
-                                                          reason if option.name == report.recommended else None)
-                    for option in report.options)
-    return Question(permission_question.sentence_of(denied.denial), report.found,
+    offer = permission_question.offer_of(denied, {option.name: option.confidence for option in report.options},
+                                         report.recommended, " ".join(report.why) if report.why else None)
+    return Question(permission_question.sentence_of(denied), report.found,
                     permission_question.SITUATION_LABEL, permission_question.situation_in_comment(denied),
                     permission_question.steps_in_comment(task, denied), permission_question.situation_on_page(denied),
-                    permission_question.steps_on_page(task, denied), options, report.recommended, denied, reason)
+                    permission_question.steps_on_page(task, denied), offer.options, offer.recommended, denied,
+                    offer.reason)
 
 
 def read_question(scratch: Path, task: str) -> Question:
@@ -322,7 +337,7 @@ def read_question(scratch: Path, task: str) -> Question:
 
 def question_comment(question: Question, page: Path, closing: str) -> str:
     """The whole question in plain text, ending with the closing sentence; the page adds pictures and no fact."""
-    denial = permission_question.denial_paragraph(question.denied.denial) if question.denied is not None else ""
+    denial = permission_question.denial_paragraph(question.denied) if question.denied is not None else ""
     shown = f"{question.shown_label}: {question.shown}\n\n" if question.shown is not None else ""
     why = f"Why: {' -> '.join(question.why)}\n\n" if question.why else ""
     options = "\n".join(option.line() for option in question.options)
@@ -495,10 +510,25 @@ def park_on_question(lap: AskingLap, home: Path, main_tree: Path) -> None:
     (lap.scratch / QUESTION_REPORT).unlink(missing_ok=True)
 
 
-def denial_in(metadata: dict) -> permission_question.Denial | None:
-    """The denial a task's metadata holds, or None when its last question was no permission question."""
+def lists_offered_in(metadata: dict) -> tuple[str, ...]:
+    """The lists among the options a task's metadata records for its question; none when the record holds no option
+    that names a list, or cannot be read."""
+    try:
+        recorded = json.loads(str(metadata.get(OPTIONS_KEY) or "[]"))
+    except ValueError:
+        return ()
+    options = recorded if isinstance(recorded, list) else []
+    names = {option.get("name") for option in options if isinstance(option, dict)}
+    return tuple(name for name in permission_question.PERMISSION_LISTS if name in names)
+
+
+def denial_in(metadata: dict) -> permission_question.ParkedDenial | None:
+    """The denial a task's metadata holds, with the lists its question offered, or None when its last question was no
+    permission question."""
     call, pattern = str(metadata.get(CALL_KEY) or ""), str(metadata.get(PATTERN_KEY) or "")
-    return permission_question.Denial(call, pattern) if pattern else None
+    if not pattern:
+        return None
+    return permission_question.ParkedDenial(permission_question.Denial(call, pattern), lists_offered_in(metadata))
 
 
 def answered_permission(task: str, home: Path, main_tree: Path) -> permission_question.Allowed:

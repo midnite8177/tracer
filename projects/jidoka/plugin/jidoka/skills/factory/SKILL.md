@@ -320,7 +320,14 @@ the printed route, native Sonnet, with the prompt of a native batch.
      has none. A choice the bead, the epic, the glossary or an ADR does not
      settle, that is cheap to reverse, is an assumption. The scheduler
      posts each entry on the task, and the acceptance gate lists them. A
-     report that is not that object is a try;
+     report that is not that object is a try. When the task is a bug (its
+     type is bug), the same object also holds `commit_subject`: one
+     sentence that says what the change does, such as "The card reader
+     keeps the last digit of a card number". The scheduler commits a bug
+     under it and not under the bug's title, which states the problem. A
+     bug's report without a `commit_subject` that is one whole line, a
+     whole sentence with a verb and not a noun phrase, and not its title is
+     a try;
    - this ending: the reply ends with one fenced `json` block, either
      `{"outcome": "done", "app": "<app>", "filter": "<filter>"}`, naming
      the app and the filter that run the build's targeted tests. The
@@ -376,13 +383,15 @@ the printed route, native Sonnet, with the prompt of a native batch.
      Its `options` are exactly `epic` (the epic's factory rules), `repo`
      (the repo's list), `built-in` (the built-in list, for every repo on
      the machine) and `none` (no list changes), each with its confidence
-     and no `next`, which the scheduler writes. Its `shown` is dropped,
+     and no `next`, which the scheduler writes. For a cause that no list
+     can lift, below, the options may be `none` alone. Its `shown` is dropped,
      because the scheduler writes the situation line and the diagram from
      the denial and the cause, and its `why` is a list of short steps that
      give the worker's reasons for its pick, which go on the recommended
      card. The scheduler keeps only `none` for every cause but `off-lists`
      and `unreadable-delete`, because the lap mod judges those paths before
-     it reads a list, so no list can allow the call. The human's answer
+     it reads a list, so no list can allow the call; it keeps your `why`
+     on that card only when you recommend `none`. The human's answer
      names one list by opening a comment with its name, and the scheduler
      puts the pattern on it before the next lap, so the next lap's mod
      allows the call. Any other answer is

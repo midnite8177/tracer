@@ -11,6 +11,10 @@ import jidoka_fixture as fixture
 import test_scheduler
 import test_validation
 
+sys.path.insert(0, str(test_scheduler.PLUGIN / "scripts"))
+
+import task_commits  # noqa: E402
+
 GATE = test_scheduler.PLUGIN / "scripts" / "gate.py"
 T3_WAKE = test_scheduler.PLUGIN / "scripts" / "t3_wake.py"
 HOLDOUTS = test_scheduler.PLUGIN / "scripts" / "holdouts.py"
@@ -414,6 +418,63 @@ class MergeOfABugEpicTests(GateCase):
         self.assertEqual(main_before, git(self.repo, "rev-parse", "main"))
         self.assertIn(branch, self.branches())
 
+    def new_bug_under(self, epic: str) -> str:
+        type(self).count += 1
+        return self.create(f"A card reader drops the last digit {self.count}", "--type=bug", "--parent", epic,
+                           "--description", test_scheduler.ONE_SEAM)
+
+    def epic_of_a_bug_and_a_task(self, notes_subject: str) -> tuple[str, str, str]:
+        """A bug epic whose bug and task each commit a file of their own and merge; returns the epic, the bug and the
+        task. The worker commits each under its title, and the bug's build notes give the subject."""
+        epic = self.new_epic()
+        bug, task = self.new_bug_under(epic), self.new_task_under(epic)
+        self.hand_off(epic, {bug: "area-bug", task: "area-task"})
+        self.rules("preset", epic, "bug-epic")
+        merged: list[str] = []
+        pending = self.lap_actions(self.next_printed(epic))
+        while pending:
+            action = pending.pop(0)
+            self.leave_in(Path(action["worktree"]), self.work_file(action["task"]), "built\n")
+            fixture.git_commit_all(Path(action["worktree"]), self.shown(action["task"])["title"])
+            if action["task"] == bug:
+                self.leave_in(Path(action["worktree"]), ".scratch/build-notes.json",
+                              json.dumps({"commit_subject": notes_subject}))
+            printed = self.build_done(epic, action["task"])
+            merged.append(action["task"])
+            queued = {each["task"] for each in pending}
+            pending += [each for each in self.lap_actions(printed)
+                        if each["task"] not in queued and each["task"] not in merged]
+        return epic, bug, task
+
+    def test_a_bug_s_commit_lands_under_the_subject_its_notes_give_whatever_the_worker_committed_it_under(self):
+        epic, _, task = self.epic_of_a_bug_and_a_task("The card reader keeps the last digit of a card number")
+        main_before = git(self.repo, "rev-parse", "main")
+
+        done = self.merge(epic)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertCountEqual(["The card reader keeps the last digit of a card number", self.shown(task)["title"]],
+                              self.commit_subjects_since(main_before))
+
+    def test_a_task_commit_whose_subject_is_a_noun_phrase_is_refused_naming_its_task_and_nothing_lands(self):
+        epic = self.new_epic()
+        task = self.new_task_under(epic)
+        branch = self.hand_off(epic, {task: "till"})
+        self.rules("preset", epic, "bug-epic")
+        [action] = self.lap_actions(self.next_printed(epic))
+        self.leave_in(Path(action["worktree"]), self.work_file(task), "built\n")
+        fixture.git_commit_all(Path(action["worktree"]), "The protocol driver")
+        self.build_done(epic, task)
+        main_before = git(self.repo, "rev-parse", "main")
+
+        done = self.merge(epic)
+
+        self.assertNotEqual(0, done.returncode)
+        self.assertIn(task, done.stderr)
+        self.assertIn("The protocol driver", done.stderr)
+        self.assertEqual(main_before, git(self.repo, "rev-parse", "main"))
+        self.assertIn(branch, self.branches())
+
     def test_what_a_pass_changed_is_folded_into_the_commit_of_the_task_that_owns_the_file(self):
         epic, tasks, branch = self.bug_epic_at_the_gate(3, None)
         self.commit_on_epic_branch(branch, self.work_file(tasks[0]), "tidied\n")
@@ -443,6 +504,40 @@ class MergeOfABugEpicTests(GateCase):
         self.assertEqual(0, done.returncode, done.stderr)
         self.assertEqual(2, len(self.commits_on_main_since(main_before)))
         self.assertEqual([f"{test_validation.SKIP_HAND_RUN} {landed}"], self.landing_runs_of(epic))
+
+
+class SubjectThatCannotLandTests(unittest.TestCase):
+    """The refusal of a task commit's subject as a plain function of the commit, with no repo."""
+
+    def refusal_of(self, message: str, is_bug: bool) -> str | None:
+        each = task_commits.TaskCommit("abc123", "shop-9", "A card reader drops the last digit", is_bug, message)
+        try:
+            task_commits.refuse_a_subject_that_cannot_land(each, ValueError)
+        except ValueError as refused:
+            return str(refused)
+        return None
+
+    def test_a_bug_s_commit_under_its_own_title_is_refused_naming_the_bug_and_the_title(self):
+        refused = self.refusal_of("A card reader drops the last digit\n\nBody.", True)
+
+        self.assertIsNotNone(refused)
+        self.assertIn("shop-9", refused)
+        self.assertIn("A card reader drops the last digit", refused)
+
+    def test_a_task_whose_title_is_the_subject_is_not_refused(self):
+        self.assertIsNone(self.refusal_of("A card reader drops the last digit", False))
+
+    def test_a_subject_that_stops_before_its_point_is_refused_whether_it_ends_on_a_word_or_is_a_noun_phrase(self):
+        for subject in ("The protocol driver that", "The protocol driver", "The protocol driver is cut off..."):
+            with self.subTest(subject=subject):
+                refused = self.refusal_of(subject, False)
+
+                self.assertIsNotNone(refused)
+                self.assertIn("shop-9", refused)
+                self.assertIn("stops before it says its point", refused)
+
+    def test_a_subject_that_says_what_the_change_does_is_not_refused(self):
+        self.assertIsNone(self.refusal_of("The card reader keeps the last digit of a card number", True))
 
 
 class MergeAtThePassCapTests(GateCase):

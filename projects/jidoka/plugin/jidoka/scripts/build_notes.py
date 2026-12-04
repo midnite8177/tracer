@@ -2,19 +2,24 @@
 
 The scheduler imports it; no command line runs it. A build worker never posts a comment. It lists what it assumed and
 what it changed in a library's public API in the JSON file `build-notes.json` in its worktree's scratch folder: an
-object whose `assumptions` and `public_api_changes` are each a list of plain sentences, and either may be left out. A
-build that ended done has each entry posted on its task as a comment that starts with `assumption:` or
-`public API change:`, which gate_items.py lists.
+object whose `assumptions` and `public_api_changes` are each a list of plain sentences, and either may be left out. The
+scheduler reads the report once, into a BuildNotes, and a build that ended done has each entry posted on its task from
+that value as a comment that starts with `assumption:` or `public API change:`, which gate_items.py lists.
+
+A build of a bug also gives `commit_subject`, one sentence that says what the change does. The scheduler commits the
+bug under it, because the bug's title states the problem, and the acceptance gate lists the commit under that subject.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from commands import env_as_factory, run
 from gate_items import API_CHANGE_PREFIX, ASSUMPTION_PREFIX
-from report_text import parsed_report
+from report_text import is_fragment, parsed_report
 
 NOTES_REPORT = "build-notes.json"
+COMMIT_SUBJECT = "commit_subject"
 ASSUMPTIONS = "assumptions"
 API_CHANGES = "public_api_changes"
 
@@ -30,24 +35,51 @@ def entries_of(report: dict, key: str) -> list[str]:
     return [entry.strip() for entry in entries]
 
 
-def read_comments(scratch: Path) -> list[str]:
-    """The comments the report asks for, assumptions first; none when the build left no report, and NotesError when
-    it is unusable."""
+@dataclass(frozen=True)
+class BuildNotes:
+    """What a build's report says, read once so that the commit and the posting both use it: the `commit_subject` it
+    gives, None when it gives none that is a non-empty string, and the comments it asks for, assumptions first. A build
+    that left no report has no subject and no comments."""
+    commit_subject: str | None
+    comments: tuple[str, ...]
+
+    def subject_of_bug(self, title: str) -> str:
+        """The subject the report gives a bug's commit, one sentence that says what the change does. It must be one line
+        that is neither the bug's title nor a fragment; anything else raises NotesError, because a bug's title states
+        the problem and would read as if the commit caused it."""
+        subject = self.commit_subject
+        if subject is None:
+            raise NotesError(f"a bug's build must write {NOTES_REPORT} with a `{COMMIT_SUBJECT}`: one sentence that "
+                             "says what the change does")
+        if "\n" in subject:
+            raise NotesError(f"the `{COMMIT_SUBJECT}` in {NOTES_REPORT} must be one line")
+        if subject.casefold() == title.strip().casefold():
+            raise NotesError(f"the `{COMMIT_SUBJECT}` in {NOTES_REPORT} is the bug's title, which states the problem; "
+                             "write a sentence that says what the change does")
+        if is_fragment(subject):
+            raise NotesError(f"the `{COMMIT_SUBJECT}` in {NOTES_REPORT} stops before it says its point; write a whole "
+                             "sentence that says what the change does")
+        return subject
+
+
+def read_notes(scratch: Path) -> BuildNotes:
+    """The notes the build left in the scratch folder; none when it left no report, and NotesError when the report is
+    unusable."""
     path = scratch / NOTES_REPORT
     if not path.exists():
-        return []
+        return BuildNotes(None, ())
     report = parsed_report(path, f"the build-notes report {path}", NotesError)
     if not isinstance(report, dict):
         raise NotesError(f"the build-notes report {path} must be a JSON object with {ASSUMPTIONS} and {API_CHANGES}")
-    return [*(f"{ASSUMPTION_PREFIX} {entry}" for entry in entries_of(report, ASSUMPTIONS)),
-            *(f"{API_CHANGE_PREFIX} {entry}" for entry in entries_of(report, API_CHANGES))]
+    subject = report.get(COMMIT_SUBJECT)
+    comments = (*(f"{ASSUMPTION_PREFIX} {entry}" for entry in entries_of(report, ASSUMPTIONS)),
+                *(f"{API_CHANGE_PREFIX} {entry}" for entry in entries_of(report, API_CHANGES)))
+    return BuildNotes(subject.strip() if isinstance(subject, str) and subject.strip() else None, comments)
 
 
-def post_notes(task: str, scratch: Path, main_tree: Path) -> None:
-    """Posts each entry of the report on the task under the actor jidoka and removes the report. A report that is
-    unusable posts nothing and raises NotesError."""
-    comments = read_comments(scratch)
+def post_notes(task: str, notes: BuildNotes, scratch: Path, main_tree: Path) -> None:
+    """Posts each comment of the notes on the task under the actor jidoka and removes the report."""
     env = env_as_factory()
-    for comment in comments:
+    for comment in notes.comments:
         run(["bd", "comment", task, comment], main_tree, env)
     (scratch / NOTES_REPORT).unlink(missing_ok=True)

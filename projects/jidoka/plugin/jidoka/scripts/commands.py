@@ -24,6 +24,7 @@ GIT_FOLDERS_ABOVE_GIT = 3
 FACTORY_ACTOR = "jidoka"
 FACTORY_LABEL = "factory"
 HUMAN_LABEL = "human"
+BUG_TYPE = "bug"
 SCRATCH_FOLDER = ".scratch"
 WORKTREE_FOLDER = ".worktrees"
 MAIN_REF = "refs/heads/main"
