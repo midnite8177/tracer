@@ -13,7 +13,8 @@ from pathlib import Path
 import holdouts
 import routes
 import settings_reader
-from commands import UnreadableShow, bd_list, bd_show_all, is_labeled_for_human, metadata_of, read_bead
+from commands import (UnreadableShow, bd_list, bd_show_all, is_labeled_for_bench, is_labeled_for_human, metadata_of,
+                      read_bead)
 from lap_record import area_of, open_lap
 
 BRANCH_KEY = "factory.branch"
@@ -39,6 +40,7 @@ class Task:
     title: str
     status: str
     description: str
+    labeled_bench: bool
 
 
 @dataclass(frozen=True)
@@ -73,9 +75,14 @@ class Epic:
 
     @property
     def ready_task_beads(self) -> list[dict]:
-        """The beads of the epic's open tasks that a lap could open for: no open lap, no assignee, no human label, an
-        area, and no open bead they wait on."""
+        """The beads of the epic's open tasks that a lap could open for: no open lap, no assignee, no human or bench
+        label, an area, and no open bead they wait on."""
         return [task for task in self.open_task_beads if is_ready(task)]
+
+    @property
+    def bench_tasks(self) -> list[Task]:
+        """The epic's open tasks that carry the bench label."""
+        return [task for task in self.tasks if task.labeled_bench]
 
     @property
     def labeled_task_ids(self) -> set[str]:
@@ -90,8 +97,9 @@ def waits_on_open_bead(task: dict) -> bool:
 
 def is_unclaimed(task: dict) -> bool:
     """A lap could open for the task but for its area and the beads it waits on: it has no open lap, no assignee and
-    no human label."""
-    return open_lap(task) is None and not task.get("assignee") and not is_labeled_for_human(task)
+    neither the human label nor the bench label."""
+    return (open_lap(task) is None and not task.get("assignee") and not is_labeled_for_human(task)
+            and not is_labeled_for_bench(task))
 
 
 def is_ready(task: dict) -> bool:
@@ -147,7 +155,7 @@ def read_epic(shown: dict, main_tree: Path) -> Epic:
     """The epic whose bead is already shown, with every bead it holds read once."""
     children = tuple(listed_children(str(shown["id"]), main_tree))
     tasks = tuple(Task(str(child["id"]), str(child.get("title") or ""), str(child.get("status") or ""),
-                       str(child.get("description") or ""))
+                       str(child.get("description") or ""), is_labeled_for_bench(child))
                   for child in children
                   if child.get("status") != CLOSED and child.get("issue_type") != EPIC_TYPE)
     return Epic(shown, children, tasks)

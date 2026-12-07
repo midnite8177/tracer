@@ -29,7 +29,9 @@ _Avoid_: Sign-off, approval, QA, review
 The mode in which the human and an agent build one bead together, a task
 or a stray bug, with the human answering and approving on the spot. Bench
 work is never a lap, and it can run while the factory works an epic. A
-bead labeled `bench` waits for bench work.
+bead labeled `bench` waits for bench work, and the factory opens no lap for
+it. An epic whose only open tasks are labeled `bench` parks with a question
+that names them.
 _Avoid_: Pairing, implement, manual mode, attended mode
 
 ### Units of work

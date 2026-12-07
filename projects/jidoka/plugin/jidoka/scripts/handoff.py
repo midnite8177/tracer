@@ -16,9 +16,11 @@ sentence of the epic's description or of an open task's description that asks to
 run a command after a task or the epic lands, as `source` (the bead that holds
 it), `note` and `what_happens`, which says that the factory runs no command
 then and will not run it. Such a note never stops the handoff, and `take`
-prints `unrun_notes` as well. The human and the skill agree an area
-for each task from its Seams, and propose a Demo and a Seams section for each
-task that lacks one. It also prints `presets`, the factory rules of the
+prints `unrun_notes` as well. `check` prints `bench` too: the `id` and `title`
+of each open task labeled bench, which the factory never takes, so no lap opens
+for it and the epic parks with a question once only such tasks are left. The
+human and the skill agree an area for each task from its Seams, and propose a
+Demo and a Seams section for each task that lacks one. It also prints `presets`, the factory rules of the
 bug-epic and improvement-epic presets, for the human to choose from, and
 `budget`, the budget it proposes (budget_proposal.py): `proposed`, whole
 dollars, `per_epic` (the epic's own stages, once), `per_task`, `tasks` and
@@ -398,6 +400,7 @@ def check(bead: str, home: Path, main_tree: Path) -> dict:
     return {"epic": epic.id, "title": str(epic.shown.get("title") or ""), "branch": branch,
             "spec_task": specs.spec_task_of(epic.shown),
             "unrun_notes": [note.fields() for note in unrun_notes.notes_of(epic)],
+            "bench": [{"id": task.id, "title": task.title} for task in epic.bench_tasks],
             "tasks": [{"id": task.id, "title": task.title, "status": task.status,
                        "seams": seams_of(task), "demo": demo_of(task), "missing": missing_of(task),
                        "track": proposed[task.id].track, "why": proposed[task.id].why,

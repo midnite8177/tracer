@@ -44,6 +44,10 @@ The skill folder is the directory that holds this SKILL.md. Pass
    any of them. Show the human each one with its `source` and `what_happens`,
    and ask whether they run the command themselves or take the note out. A
    note never stops the handoff.
+   It prints `bench` too: each open task labeled bench, by `id` and `title`.
+   The factory never takes one, so no lap opens for it, and once only bench
+   tasks are left the epic parks with a question that names them. Name each
+   one to the human.
 3. **Settle the gaps.** For each task whose `missing` is not empty,
    propose the missing `## Demo` line, what a person can do or see once the
    task is done, and the missing `## Seams` line, the one seam where its

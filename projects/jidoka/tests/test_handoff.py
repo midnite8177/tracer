@@ -459,11 +459,28 @@ class HandoffCheckTests(HandoffCase):
                                      "specs": []}],
                           "spec_task": "",
                           "unrun_notes": [],
+                          "bench": [],
                           "budget": {"proposed": 25, "per_epic": 15.0, "per_task": 10.0, "tasks": 1,
                                      "basis": "fixed"},
                           "presets": PRESETS},
                          json.loads(done.stdout))
         self.assert_nothing_written(epic, [task], name)
+
+
+class HandoffBenchTasksTests(HandoffCase):
+    def test_check_names_each_task_labeled_bench_and_leaves_out_the_others(self):
+        epic, _ = self.new_epic()
+        first = self.create("Tune the reader", "--type=task", "--parent", epic, "--description", SEAMS,
+                            "--labels", "bench")
+        second = self.create("Tune the printer", "--type=task", "--parent", epic, "--description", SEAMS,
+                             "--labels", "bench")
+        self.new_task_under(epic)
+
+        done = self.handoff("check", epic)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual([{"id": first, "title": "Tune the reader"}, {"id": second, "title": "Tune the printer"}],
+                         json.loads(done.stdout)["bench"])
 
 
 class HandoffUnrunNotesTests(HandoffCase):

@@ -133,7 +133,7 @@ Each call prints one JSON object:
              added after handoff. No lap opens for them. Each is also named
              on stderr with the bd command that sets its area, and the task
              is ready once it has one. A task that is assigned, labeled
-             human or in an open lap is left out.
+             human or bench, or in an open lap is left out.
   paused     null, or while the epic's pause waits, {"cause", "since", "until", "retries", "wait_seconds"}.
   watch      true when the epic has an open task and is not at the acceptance gate, so a manager with nothing
              running waits with watch.py instead of ending. It stays true while the ready tasks wait on the
@@ -201,6 +201,7 @@ import antigravity_reserves
 import antigravity_usage
 import app_check
 import beater
+import bench_hold
 import caps
 import clock
 import gate_guard
@@ -439,10 +440,31 @@ def with_pass_slot(actions: list[dict], standing: slots.Standing) -> list[dict]:
     return [{**action, "slot": slot} for action in actions]
 
 
+@dataclass(frozen=True)
+class EpicParking:
+    """A reason to park the epic on the human: whether the epic as read now has it, and how the epic parks for it."""
+    applies: Callable[[Epic], bool]
+    park: Callable[[Epic], None]
+
+
+def park_for_bench(epic: Epic, home: Path, main_tree: Path) -> None:
+    print(f"scheduler: every open task of {epic.id} carries the bench label, so no lap opens and the epic is "
+          "parked with a question", file=sys.stderr)
+    bench_hold.park_for_bench(epic, home, main_tree)
+
+
+def epic_parkings(home: Path, main_tree: Path) -> list[EpicParking]:
+    """The reasons that park an epic with a question or a comment of its own, in the order they are asked."""
+    return [EpicParking(lambda epic: pass_ledger.parks_at_the_cap(epic.shown, bool(epic.tasks)),
+                        lambda epic: pass_ledger.park_at_the_cap(epic.id, epic.shown, home, main_tree)),
+            EpicParking(bench_hold.parks_for_bench, lambda epic: park_for_bench(epic, home, main_tree))]
+
+
 def settle_epic(epic: Epic, settings: settings_reader.Settings, home: Path, main_tree: Path,
                 standing: slots.Standing) -> PassState:
-    """Settles the epic's own state: the pass it owes, the pass cap, and the holdouts it waits on, and the slot the
-    pass workers take. It reads the epic again after each step that writes on it."""
+    """Settles the epic's own state: the pass it owes, the pass cap, the park of an epic whose only open tasks are
+    labeled bench, the holdouts it waits on, and the slot the pass workers take. It reads the epic again after each
+    step that writes on it."""
     ran = pass_stages.PassRun([], None)
     if gate_guard.is_unlabeled_at_the_gate(epic.shown):
         gate_guard.park_again(epic.id, main_tree)
@@ -451,10 +473,11 @@ def settle_epic(epic: Epic, settings: settings_reader.Settings, home: Path, main
         ran = pass_stages.run_pass(epic, settings, home, main_tree)
         if ran.validated is not None:
             epic = checked_epic(epic.id, settings, main_tree)
-    if pass_ledger.parks_at_the_cap(epic.shown, bool(epic.tasks)):
-        pass_ledger.park_at_the_cap(epic.id, epic.shown, home, main_tree)
-        epic = checked_epic(epic.id, settings, main_tree)
-        notify.announce(notify.EPIC_PARKED, epic.id, home, main_tree, SCRIPT)
+    for parking in epic_parkings(home, main_tree):
+        if parking.applies(epic):
+            parking.park(epic)
+            epic = checked_epic(epic.id, settings, main_tree)
+            notify.announce(notify.EPIC_PARKED, epic.id, home, main_tree, SCRIPT)
     to_run = ran.holdouts
     if to_run is None:
         to_run = pass_stages.holdouts_owed(epic, home, main_tree)

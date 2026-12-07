@@ -24,6 +24,7 @@ GIT_FOLDERS_ABOVE_GIT = 3
 FACTORY_ACTOR = "jidoka"
 FACTORY_LABEL = "factory"
 HUMAN_LABEL = "human"
+BENCH_LABEL = "bench"
 BUG_TYPE = "bug"
 SCRATCH_FOLDER = ".scratch"
 WORKTREE_FOLDER = ".worktrees"
@@ -199,6 +200,11 @@ def labels_of(shown: dict) -> list[str]:
 def is_labeled_for_human(shown: dict) -> bool:
     """True when the bead carries the human label, the human's brake."""
     return HUMAN_LABEL in labels_of(shown)
+
+
+def is_labeled_for_bench(shown: dict) -> bool:
+    """True when the bead carries the bench label, so the factory does not take it and it waits for bench work."""
+    return BENCH_LABEL in labels_of(shown)
 
 
 class NotAWholeNumber(ValueError):

@@ -542,6 +542,83 @@ class SchedulerReadyTaskTests(SchedulerCase):
         self.assertNotIn("lap.stage", self.metadata(task))
 
 
+class SchedulerBenchTaskTests(SchedulerCase):
+    def test_a_task_labeled_bench_never_opens_a_lap_while_the_other_tasks_do(self):
+        epic = self.new_epic()
+        bench = self.new_task_under(epic, "--labels", "bench")
+        other = self.new_task_under(epic)
+        self.hand_off(epic, {bench: "till", other: "receipts"})
+
+        printed = self.next_printed(epic)
+
+        self.assertEqual([other], [action["task"] for action in printed["actions"]])
+        self.assertNotIn("lap.stage", self.metadata(bench))
+        self.assertNotIn("human", self.shown(epic).get("labels") or [])
+
+    def test_a_task_labeled_bench_is_not_named_as_lacking_an_area(self):
+        epic = self.new_epic()
+        other = self.new_task_under(epic)
+        self.hand_off(epic, {other: "receipts"})
+        self.new_task_under(epic, "--labels", "bench")
+
+        done = self.next_moves(epic)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertNotIn("has no area", done.stderr)
+        self.assertEqual([], json.loads(done.stdout)["no_area"])
+
+    def test_an_epic_whose_only_open_tasks_are_labeled_bench_parks_with_a_question_that_names_them(self):
+        epic = self.new_epic()
+        first = self.new_task_under(epic, "--labels", "bench")
+        second = self.new_task_under(epic, "--labels", "bench")
+        self.hand_off(epic, {first: "till", second: "till"})
+
+        printed = self.next_printed(epic)
+
+        self.assertEqual([], printed["actions"])
+        self.assertIn("human", self.shown(epic)["labels"])
+        [question] = [text for text in self.texts(epic) if text.startswith("Question: ")]
+        self.assertIn(first, question)
+        self.assertIn(second, question)
+        self.assertNotIn("gate.state", self.metadata(epic))
+
+    def test_the_question_tells_the_human_to_take_the_factory_label_off_before_benching_a_task(self):
+        epic = self.new_epic()
+        bench = self.new_task_under(epic, "--labels", "bench")
+        self.hand_off(epic, {bench: "till"})
+
+        self.next_printed(epic)
+
+        [question] = [text for text in self.texts(epic) if text.startswith("Question: ")]
+        self.assertIn(f"Take the factory label off {epic}", question)
+
+    def test_an_epic_parks_for_its_bench_task_once_the_other_tasks_have_merged(self):
+        epic = self.new_epic()
+        bench = self.new_task_under(epic, "--labels", "bench")
+        merged = self.new_task_under(epic)
+        self.hand_off(epic, {bench: "till", merged: "receipts"})
+        self.bd_here("close", merged)
+
+        self.next_printed(epic)
+
+        self.assertIn("human", self.shown(epic)["labels"])
+        [question] = [text for text in self.texts(epic) if text.startswith("Question: ")]
+        self.assertIn(bench, question)
+        self.assertNotIn(merged, question)
+
+    def test_taking_the_bench_label_off_a_task_gives_it_a_lap(self):
+        epic = self.new_epic()
+        bench = self.new_task_under(epic, "--labels", "bench")
+        self.hand_off(epic, {bench: "till"})
+        self.next_printed(epic)
+        self.bd_here("label", "remove", epic, "human")
+        self.bd_here("label", "remove", bench, "bench")
+
+        printed = self.next_printed(epic)
+
+        self.assertEqual([bench], [action["task"] for action in printed["actions"]])
+
+
 class SchedulerTaskWithNoAreaTests(SchedulerCase):
     def test_a_task_added_after_handoff_is_named_with_the_command_that_gives_it_an_area_and_opens_no_lap(self):
         epic = self.new_epic()
