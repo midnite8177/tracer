@@ -240,7 +240,7 @@ class TheGateShowsBothTidiesTests(LocalRouteOnOpenCode, TheTrialRuns, test_gate_
 
     def test_the_page_says_a_batch_whose_child_ran_out_the_wall_clock_was_cut_off_and_counts_it(self):
         self.child_wall_seconds = CHILD_SECONDS - 30
-        epic, _ = self.epic_at_the_gate_after_a_trial(test_t3_tidy.DONE_REPLY)
+        epic, _ = self.epic_at_the_gate_after_a_trial("I changed the file.")
 
         local, _ = self.trial_html(epic).split("Native route")
 
