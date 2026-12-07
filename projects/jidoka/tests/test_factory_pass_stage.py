@@ -195,6 +195,15 @@ class StartingTheTestCleanupTests(PassStageCase):
         self.assertEqual(PASS_WALL_CLOCK_SECONDS, printed["wall_seconds"])
         self.assertEqual(STARTED + PASS_WALL_CLOCK_SECONDS, printed["deadline"])
 
+    def test_the_deadline_is_the_one_the_epics_wall_clocks_rule_gives_the_stage(self):
+        epic, action = self.epic_at_cleanup()
+        self.rules_set(epic, 'wall_clocks={"test-cleanup": 50}')
+
+        printed = self.started(action, "deep")
+
+        self.assertEqual(50 * 60, printed["wall_seconds"])
+        self.assertEqual(STARTED + 50 * 60, printed["deadline"])
+
     def test_a_start_that_is_repeated_before_its_report_keeps_the_request_id_and_one_after_it_names_a_new_one(self):
         _, action = self.epic_at_cleanup()
 

@@ -37,7 +37,8 @@ that the workers that share the worktree each have a thread and a state of their
   factory.py wait --worktree <lap or pass worktree> [--scratch <folder>]
       One wait, bounded by `t3_stage.STEPS_IN_ONE_WAIT` T3 steps, which ends early when the run ends. Prints `state`,
       which is `running`, `ended` or `cut off`, the `thread`, the `deadline` and `next`, the call to make then. A
-      stage past its deadline is interrupted, and ends cut off.
+      stage whose run is still going past its deadline is interrupted, and ends cut off, as does a run that ended
+      past it with no reply. A run that ended past its deadline with a reply says `ended`.
   factory.py report --worktree <lap or pass worktree> [--scratch <folder>]
       Reads the thread's last reply, writes the ledger rows of a lap's thread tokens, archives the thread, removes the
       guard record and prints `thread`, `cut_off` and `reply`. The record is removed once the read has answered, even

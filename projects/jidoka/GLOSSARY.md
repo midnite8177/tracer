@@ -920,8 +920,10 @@ lane script or the T3 lane script, as the second tier's route says.
 A thread has no agent type, so the app check's thread and the Spec check's
 open with the worker's instructions from the plugin's files, ahead of the
 prompt. The manager calls those as printed. Each `wait` is up to `t3_stage.STEPS_IN_ONE_WAIT` T3 steps,
-ending at once when the run ends, and a stage found past its deadline is stopped with an
-interrupt and ends cut off. `report` reads the thread's last reply and
+ending at once when the run ends. A stage's deadline is its wall clock, from the epic's `wall_clocks`
+rule when it names the stage. A stage whose run goes on past the deadline is stopped with an interrupt and
+ends cut off, and so does a run that ended past it with no reply; a run that ended past it with a reply
+is reported with that reply, not cut off. `report` reads the thread's last reply and
 archives the thread, and removes the guard record once the read has answered,
 whether or not the archive does; a pass's record goes with the last of its
 threads reported. A `stop`, and a resume that ends a lap interrupted or finds

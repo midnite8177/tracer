@@ -22,6 +22,7 @@ LEDGER = PLUGIN / "scripts" / "ledger.py"
 FACTORY = PLUGIN / "scripts" / "factory.py"
 SCHEDULER = PLUGIN / "scripts" / "scheduler.py"
 STALE_SECONDS = 600
+RULES = PLUGIN / "scripts" / "rules.py"
 LAP_LISTS = PLUGIN / "scripts" / "lap_lists.py"
 LAP_PROTECTED = PLUGIN / "scripts" / "lap_protected.py"
 MANAGER_THREAD = "thread-of-the-manager"
@@ -134,6 +135,10 @@ class T3StageCase(StopCase):
         done = self.start(STARTED, "standard")
         self.assertEqual(0, done.returncode, done.stderr)
         return json.loads(done.stdout)
+
+    def give_the_epic_wall_clocks(self, wall_clocks: dict[str, int]) -> None:
+        done = self.script(RULES, "set", self.epic, f"wall_clocks={json.dumps(wall_clocks)}")
+        self.assertEqual(0, done.returncode, done.stderr)
 
     def guard(self) -> lap_guard_record.GuardRecord | None:
         return lap_guard_record.read_record(self.home, Path(self.worktree))
@@ -343,6 +348,14 @@ class StartingEachStageTests(T3StageCase):
                 self.assertEqual(30 * 60, printed["wall_seconds"])
                 self.assertEqual(STARTED + 30 * 60, printed["deadline"])
 
+    def test_a_stage_the_epics_wall_clocks_rule_names_has_the_deadline_that_rule_gives(self):
+        self.give_the_epic_wall_clocks({"build": 90})
+
+        printed = self.started()
+
+        self.assertEqual(90 * 60, printed["wall_seconds"])
+        self.assertEqual(STARTED + 90 * 60, printed["deadline"])
+
     def test_a_launch_of_one_stage_is_named_apart_from_the_launch_of_another(self):
         requests = []
         for stage in ("research", "build"):
@@ -467,6 +480,7 @@ class ReportingEachStageTests(T3StageCase):
     def test_a_merge_stage_past_its_thirty_minute_wall_clock_is_stopped_and_ends_cut_off(self):
         self.bd("update", self.action["task"], "--set-metadata", "lap.stage=merge")
         self.started()
+        self.answer({"t3_thread_wait": {"timedOut": True}})
 
         done = self.wait(STARTED + 30 * 60 + 1)
 
@@ -520,6 +534,7 @@ class WaitingForTheBuildTests(T3StageCase):
 
     def test_a_worker_past_its_deadline_is_stopped_with_an_interrupt_and_the_stage_ends_cut_off(self):
         started = self.started()
+        self.answer({"t3_thread_wait": {"timedOut": True}})
 
         done = self.wait(STARTED + BUILD_WALL_CLOCK_SECONDS + 1)
 
@@ -531,7 +546,41 @@ class WaitingForTheBuildTests(T3StageCase):
         self.assertEqual("t3_thread_interrupt", interrupt["tool"])
         self.assertEqual(WORKER_THREAD, interrupt["arguments"]["threadId"])
         self.assertIs(True, interrupt["arguments"]["stop"])
-        self.assertNotIn("t3_thread_wait", self.tools_called())
+        self.assertEqual(1, self.tools_called().count("t3_thread_wait"))
+
+    def test_a_run_past_the_fixed_deadline_goes_on_when_the_epics_wall_clocks_rule_gives_it_more_time(self):
+        self.give_the_epic_wall_clocks({"build": 90})
+        started = self.started()
+        self.answer({"t3_thread_wait": {"timedOut": True}})
+
+        done = self.wait(STARTED + BUILD_WALL_CLOCK_SECONDS + 1)
+
+        printed = json.loads(done.stdout)
+        self.assertEqual("running", printed["state"])
+        self.assertEqual(started["wait"], printed["next"])
+        self.assertNotIn("t3_thread_interrupt", self.tools_called())
+
+    def test_a_run_that_ended_before_the_wait_began_after_its_deadline_with_a_reply_is_not_cut_off(self):
+        started = self.started()
+        self.answer({"t3_thread_wait": {"timedOut": False}, "t3_thread_read": {"items": [
+            {"position": 3, "type": "assistant_message", "text": "Built it."}]}})
+
+        waited = json.loads(self.wait(STARTED + BUILD_WALL_CLOCK_SECONDS + 1).stdout)
+        reported = json.loads(self.report(STARTED + BUILD_WALL_CLOCK_SECONDS + 2).stdout)
+
+        self.assertEqual(("ended", started["report"]), (waited["state"], waited["next"]))
+        self.assertEqual({"thread": WORKER_THREAD, "cut_off": False, "reply": "Built it."}, reported)
+        self.assertNotIn("t3_thread_interrupt", self.tools_called())
+
+    def test_a_run_that_ended_after_its_deadline_with_no_reply_ends_cut_off(self):
+        self.started()
+        self.answer({"t3_thread_wait": {"timedOut": False}, "t3_thread_read": {"items": [
+            {"position": 0, "type": "user_message", "text": "the task"}]}})
+
+        done = self.wait(STARTED + BUILD_WALL_CLOCK_SECONDS + 1)
+
+        self.assertEqual("cut off", json.loads(done.stdout)["state"])
+        self.assertNotIn("t3_thread_interrupt", self.tools_called())
 
     def test_a_wait_that_cannot_reach_t3_exits_one_and_names_the_call(self):
         self.started()
@@ -578,16 +627,6 @@ class WaitingAcrossTheDeadlineTests(T3StageCase):
         self.assertEqual("cut off", json.loads(done.stdout)["state"])
         self.assertEqual("t3_thread_interrupt", self.calls()[-1]["tool"])
 
-    def test_the_report_after_such_a_step_says_the_stage_was_cut_off(self):
-        self.start_a_stage_whose_deadline_falls_inside_the_next_wait()
-        self.answer({"t3_thread_wait": {"timedOut": False, "sleep": self.WAIT_LASTS_SECONDS},
-                     "t3_thread_read": {"items": [{"position": 3, "type": "assistant_message", "text": "Done."}]}})
-        self.wait(None)
-
-        done = self.report(None)
-
-        self.assertIs(True, json.loads(done.stdout)["cut_off"])
-
     def started_report_call(self) -> str:
         return (f"{launcher.command_for('factory.py')} report --worktree {shlex.quote(self.worktree)} "
                 f"--jidoka-home {shlex.quote(str(self.home))}")
@@ -632,7 +671,7 @@ class PricingTheThreadWhenTheStageIsReportedTests(T3StageCase):
 
     def test_a_stage_that_was_cut_off_is_priced_as_cut_off(self):
         self.started()
-        self.answer(self.REPLY)
+        self.answer({**self.REPLY, "t3_thread_wait": {"timedOut": True}})
         self.give_the_thread_a_turn(1_000, 10)
         self.wait(STARTED + BUILD_WALL_CLOCK_SECONDS + 5)
 
@@ -749,7 +788,7 @@ class ReportingTheBuildTests(T3StageCase):
 
     def test_a_stage_that_was_cut_off_reports_it_beside_the_last_reply(self):
         self.started()
-        self.answer(self.REPLIES)
+        self.answer({**self.REPLIES, "t3_thread_wait": {"timedOut": True}})
         self.wait(STARTED + BUILD_WALL_CLOCK_SECONDS + 5)
 
         done = self.report(STARTED + BUILD_WALL_CLOCK_SECONDS + 6)
@@ -779,6 +818,7 @@ class ReportingTheBuildTests(T3StageCase):
         self.started()
         self.answer({**self.REPLIES, "t3_thread_wait": {"timedOut": False}})
         self.wait(STARTED + 60)
+        self.answer({**self.REPLIES, "t3_thread_wait": {"timedOut": True}})
         self.wait(STARTED + BUILD_WALL_CLOCK_SECONDS + 5)
         self.report(STARTED + BUILD_WALL_CLOCK_SECONDS + 6)
 
@@ -786,8 +826,8 @@ class ReportingTheBuildTests(T3StageCase):
             with self.subTest(call=call["tool"]):
                 self.assertNotIn("delete", call["tool"])
                 self.assertNotEqual("delete", call["arguments"].get("action"))
-        self.assertEqual(["t3_thread_launch", "t3_thread_wait", "t3_thread_interrupt", "t3_thread_read",
-                          "t3_thread_organize"], self.tools_called())
+        self.assertEqual(["t3_thread_launch", "t3_thread_wait", "t3_thread_wait", "t3_thread_interrupt",
+                          "t3_thread_read", "t3_thread_organize"], self.tools_called())
 
 
 class EndingAThreadedLapTests(T3StageCase):

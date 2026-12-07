@@ -237,6 +237,7 @@ class WaitingForAndReportingAnAcceptWorkerTests(AcceptWorkerCase):
 
     def test_a_worker_past_its_deadline_is_interrupted_and_ends_cut_off(self):
         self.started()
+        self.answer({"t3_thread_wait": {"timedOut": True}})
 
         printed = json.loads(self.wait(STARTED + WALL_CLOCK_SECONDS + 1).stdout)
 

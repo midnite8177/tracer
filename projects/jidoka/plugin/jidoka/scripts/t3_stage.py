@@ -10,8 +10,11 @@ A T3 thread has no agent type, so a stage whose worker has instructions of its o
 thread's first message, from the plugin's own files: the app check's agent file, and the Spec check's skill. The
 guard record's kind is `check` for the app check, whose worker holds the check list, and `lap` for every other stage,
 whose list holds the stage's own grants, such as the merge worker's.
-`wait` is one of the manager's waits: it waits up to STEPS_IN_ONE_WAIT T3 steps for the run, and a run found past the
-deadline, before or after the wait, ends cut off, stopped with an interrupt when it still runs. `report` reads the
+The deadline is the stage's wall clock from the epic's `wall_clocks` rule, else the fixed one (`rules.py`).
+`wait` is one of the manager's waits: it waits up to STEPS_IN_ONE_WAIT T3 steps for the run, and judges the deadline
+after the wait's one step. A run still going past the deadline, or one that ended past it with no reply, ends cut off,
+and the first is stopped with an interrupt. A run that ended and left a reply is complete, and `report` then returns it
+with `cut_off` false. `report` reads the
 thread's last reply, prices the thread's provider turns in the ledger and archives the thread. A stage's thread is
 archived, never deleted, because the lap's worktree outlives it (ADR 0012). The ledger rows `report` writes name the
 thread as their agent, so the scheduler's report of the same worker gives them its outcome and writes none.
@@ -64,6 +67,7 @@ import pass_ledger
 import pass_support
 import review
 import routes
+import rules
 import settings_reader
 import t3_worker
 import tidy
@@ -306,7 +310,7 @@ def pass_launch(passing: PassStage, worktree: Path, scratch: Path, home: Path, m
     request = (f"jidoka-{passing.epic}-pass{pass_support.count_of(shown, pass_ledger.PASSES_KEY)}-{stage}-"
                f"{scratch.name}-{(head_of('HEAD', worktree) or '')[:12]}-n{launches}")
     title = t3_worker.pass_title_of(str(shown.get("title") or ""), stage)
-    return StageLaunch(stage, Launch(title, request, launches, lap_record.wall_clock_seconds(stage)),
+    return StageLaunch(stage, Launch(title, request, launches, rules.of_epic(shown).wall_clock_seconds(stage)),
                        guard_record(worktree, stage, False, home, main_tree))
 
 
@@ -318,8 +322,9 @@ def lap_launch(worktree: Path, home: Path, main_tree: Path) -> StageLaunch:
         raise StageError(f"the factory starts a worker for a lap at the {', '.join(lap_record.WORKER_STAGES)} stage, "
                          f"and {worktree} holds a lap at the {stage or 'no'} stage")
     title = t3_worker.title_of(str(task.get("title") or ""))
-    return StageLaunch(stage, Launch(title, request_id(str(task["id"]), metadata, stage), 1,
-                                     lap_record.wall_clock_seconds(stage)),
+    epic = parent_of(task)
+    wall_seconds = rules.of_epic(read_bead(epic, main_tree) if epic else {}).wall_clock_seconds(stage)
+    return StageLaunch(stage, Launch(title, request_id(str(task["id"]), metadata, stage), 1, wall_seconds),
                        guard_record(worktree, stage, True, home, main_tree))
 
 
@@ -402,13 +407,15 @@ def start(worktree: Path, scratch: Path, prompt_file: Path, tier: str, route: ro
 
 def wait_for_run(scratch: Path) -> tuple[Stage, str]:
     """Waits for the run of the stage recorded in `scratch` to end, and returns the stage with the state the wait ends
-    in. A stage found past its deadline is stopped and recorded cut off, and says `cut off`; otherwise T3 is asked to
-    wait for the run, step after step, until it ends, the deadline passes or STEPS_IN_ONE_WAIT steps went by. The
-    steps share one call so that the host yields the manager's turn once for the whole wait. The deadline is read
-    again after the wait, so a run that ended or still ran past it ends cut off too. Otherwise the stage says `running` or `ended`."""
+    in. T3 is asked to wait for the run, step after step, until it ends, the deadline passes or STEPS_IN_ONE_WAIT steps
+    went by. The steps share one call so that the host yields the manager's turn once for the whole wait. A stage
+    found past its deadline waits one step, to learn whether its run ended.
+
+    A run past the deadline that still goes on is stopped and recorded cut off, and says `cut off`. A run that ended
+    past the deadline with a reply says `ended` and is reported with that reply, because the reply is complete; one that
+    ended with none is recorded cut off. A stage already recorded cut off says `cut off`. Otherwise the stage says
+    `running` or `ended`."""
     stage = read_state(scratch)
-    if not stage.cut_off and clock.now() > stage.deadline:
-        stage = cut_off_at_deadline(scratch, stage, True)
     if stage.cut_off:
         return stage, CUT_OFF
     running = True
@@ -416,7 +423,7 @@ def wait_for_run(scratch: Path) -> tuple[Stage, str]:
         running = t3_worker.is_running_after_wait(stage.thread)
         if not running or clock.now() > stage.deadline:
             break
-    if clock.now() > stage.deadline:
+    if clock.now() > stage.deadline and (running or not t3_worker.last_reply(stage.thread)):
         return cut_off_at_deadline(scratch, stage, running), CUT_OFF
     return stage, RUNNING if running else ENDED
 

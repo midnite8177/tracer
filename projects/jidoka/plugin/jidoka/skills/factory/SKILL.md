@@ -446,8 +446,11 @@ the printed route, native Sonnet, with the prompt of a native batch.
       `state` is `ended` or `cut off`. Each call waits a bounded while, a
       fixed number of T3 steps, and returns when the stage ends. Your host
       moves a call that long to the background, so you wake when it finishes. With several workers
-      wait on each in turn. A `cut off` means the script
-      found the stage past its `deadline` and stopped it.
+      wait on each in turn. The `deadline` is the
+      stage's wall clock, the epic's `wall_clocks` rule or else the fixed
+      limit. A `cut off` means the run was still going past it, and the script
+      stopped it, or ended past it with no reply. A run that ended past the
+      deadline with a reply says `ended`.
    4. Run the `report` call that the last answer names. It reads the
       thread's last reply, archives the thread and prints `thread`, `cut_off`
       and `reply`. When `cut_off` is true, report the task as `"cut off"`.
@@ -747,7 +750,7 @@ the printed route, native Sonnet, with the prompt of a native batch.
    Actions whose `action` is `review` come together, one for each lane that
    runs, and have no task: the tidy is done. The `comments`, `standards` and
    `spec` lanes run on every review, and the `design` lane only on the epic's
-   first review. Start one lap worker for each whose `reported` is false, side by side. The `comments` and
+   first review. Start one lap worker for each, side by side. The `comments` and
    `standards` lanes run on the standard tier's route, the `design` lane on the
    deep tier's route, and the `spec` lane on the second tier's route, from
    `bench.py route second`. Each worker has the first line
@@ -775,10 +778,11 @@ the printed route, native Sonnet, with the prompt of a native batch.
    Write the event line `<epic-id> review started: <lane> lane, <files> files
    on <base>..<head>` for each.
 
-   An action whose `reported` is true already has its lane's report in the
-   worktree, left by an earlier run: start no worker for it and write no
-   event line. When every action's `reported` is true, start no worker and
-   report the review at once.
+   After a restart the script prints only the lanes that still need a worker,
+   because the others left their report in the worktree. An action whose
+   `action` is `report-review`, with no `lane`, means every lane has its
+   report: start no worker, write no event line, and report the review at
+   once as below.
 
    When the second tier's route has the harness `codex`, the `spec` lane is
    no agent. Run `codex_lane.py <epic-id> --worktree <worktree> --report
