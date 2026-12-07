@@ -228,6 +228,15 @@ class SuiteRunnerTests(unittest.TestCase):
         self.assertEqual(["test_recording.AlphaTests.test_one", "test_recording.BetaTests.test_three"],
                          self.ran_tests())
 
+    def test_a_k_value_with_parts_joined_by_a_bar_runs_every_test_one_part_matches(self):
+        self.write_recording_tests()
+
+        done = self.run_suite("-k", "test_one|test_three")
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(["test_recording.AlphaTests.test_one", "test_recording.BetaTests.test_three"],
+                         self.ran_tests())
+
     def test_a_k_pattern_with_a_wildcard_matches_the_whole_dotted_name(self):
         self.write_recording_tests()
 

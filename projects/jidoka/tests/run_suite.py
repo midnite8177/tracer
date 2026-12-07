@@ -81,9 +81,12 @@ def select_pattern(pattern: str) -> str:
 
 
 def loader_for(patterns: list[str]) -> unittest.TestLoader:
+    """A loader that keeps the tests any part of any -k value selects. A value holds parts joined by |, because a
+    targeted-test filter fills one placeholder and needs a way to say or."""
     loader = unittest.TestLoader()
-    if patterns:
-        loader.testNamePatterns = [select_pattern(pattern) for pattern in patterns]
+    parts = [part for pattern in patterns for part in pattern.split("|") if part]
+    if parts:
+        loader.testNamePatterns = [select_pattern(part) for part in parts]
     return loader
 
 
@@ -187,7 +190,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                              "slowest first")
     parser.add_argument("-k", dest="patterns", action="append", default=[], metavar="PATTERN",
                         help="only run tests whose dotted name matches the pattern, as unittest's -k does; "
-                             "repeat it to run the tests any pattern matches")
+                             "join parts with | or repeat -k to run the tests any of them matches")
     return parser.parse_args(argv)
 
 
