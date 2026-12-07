@@ -9,10 +9,10 @@ jidoka, and the output of the tests and the gate goes to stderr.
 The outcomes of a worker's stage, for a task on the simple track, whose lap starts at the build:
   done       the build finished, with the app and the filter the builder named, which are recorded on the task. The
              scheduler stages everything the build left in the lap's worktree, apart from the scratch folder, and
-             commits it as one commit whose message is the task's title, under the repo's git user, or for a bug the
-             `commit_subject` the build's notes give, and a bug's build that gives none that is usable is a try; a
-             build that left no changes makes no commit, but a bug's lap that already holds a commit of its own, as
-             a resumed lap does, gives that commit the subject. It runs that app's targeted tests with that filter, through
+             commits it as one commit whose message is the `commit_subject` the build's notes give, under the repo's
+             git user, and a build that gives none that is usable is a try, whatever the task's type; a build that
+             left no changes makes no commit, but a lap that already holds a commit of its own, as a resumed lap
+             does, gives that commit the subject. It runs that app's targeted tests with that filter, through
              targeted_tests.py, on the lap's head rebased onto the epic branch, and again after a fresh rebase when
              the epic branch moved during the run. A pass runs the acceptance specs the task makes pass, on the app the
              task records for them, green on that head, and records the run for the gate (spec_runs.py); a spec that
@@ -106,8 +106,8 @@ import spec_runs
 import specs
 import t3_stage
 import targeted_tests
-from commands import (BUG_TYPE, COMMAND_TIMEOUT_SECONDS, HUMAN_LABEL, SCRATCH_FOLDER, CommandError, capture,
-                      env_as_factory, metadata_of, read_bead, run, set_metadata)
+from commands import (HUMAN_LABEL, SCRATCH_FOLDER, CommandError, capture, env_as_factory, metadata_of, read_bead, run,
+                      set_metadata)
 from epic_branch import EpicBranchMoved, branch_head, checked_out_branch
 from lap_outcomes import BLOCKED, DONE, NO_CHANGE, SchedulerError
 from lap_record import APP_CHECK, BRIEF_PREFIX, BUILD, FULL_TRACK, INTERRUPTED, MERGE, SPEC_CHECK, Lap, words
@@ -116,7 +116,6 @@ from worktrees import stage_without_scratch
 
 RESEARCH_BRIEF = "research-brief.md"
 UNCOMMITTED_WORK = "The uncommitted work of the lap, carried through its rebase"
-LEFT_BEHIND_BUG_SUBJECT = "Keep the work a lap left behind until its build says what the change does"
 INTERRUPTED_PREFIX = "Interrupted: "
 NO_CHANGE_CLOSE_PREFIX = "No change needed: "
 MERGE_THEN_KEY = "lap.mergethen"
@@ -427,55 +426,32 @@ def stage_work(lap: Lap) -> bool:
     return bool(stage_without_scratch(lap.worktree))
 
 
-def commit_build(lap: Lap, message: str) -> bool:
-    """Commits what the build left in the lap's worktree, outside the scratch folder, under the message; False when
-    it left nothing to commit."""
-    if not stage_work(lap):
-        return False
-    run(["git", "commit", "--quiet", "--message", message], lap.worktree, env_as_factory())
-    return True
+def commit_into_lap_commit(lap: Lap, epic_branch: str, subject: str | None) -> None:
+    """Folds what a worker left in the lap's worktree, outside the scratch folder, into the lap's own commit, so the
+    epic branch keeps one commit per task, and sets that commit's subject.
 
-
-def is_bug(lap: Lap, main_tree: Path) -> bool:
-    return read_bead(lap.task, main_tree).get("issue_type") == BUG_TYPE
-
-
-def bug_subject(lap: Lap, notes: build_notes.BuildNotes, main_tree: Path) -> str | None:
-    """The subject a bug's build gives its commit, which replaces the bug's title because that states the problem; None
-    for a task that is no bug. Raises NotesError when a bug's notes give none that is usable."""
-    return notes.subject_of_bug(lap.title) if is_bug(lap, main_tree) else None
-
-
-def commit_message_of_work_left_behind(lap: Lap, main_tree: Path) -> str:
-    """The message of the commit that holds work no build has finished: the task's title, or for a bug a sentence that
-    is not its title, which the build's commit subject replaces when the build ends done."""
-    return LEFT_BEHIND_BUG_SUBJECT if is_bug(lap, main_tree) else lap.title
-
-
-def commit_build_work(lap: Lap, epic_branch: str, subject: str | None) -> None:
-    """Commits what the build left under the task's title, or under the bug's `subject` when there is one.
-
-    A bug whose build left nothing to commit but whose lap holds a commit of its own, as a resumed lap does, gives
-    that commit the subject, because the commit the lap merges is the one that lands under its subject.
+    A `subject` of None keeps the subject the commit has, and a lap with no commit of its own gets one under the
+    placeholder build_notes.LEFT_BEHIND_SUBJECT. A build's subject replaces that placeholder, and replaces the task's
+    title too, because a title may state the problem the task was filed for; the lap's commit is the one that lands
+    under it. A lap that holds a commit of its own and a subject to set gets it with or without new changes.
     """
-    if subject is None:
-        commit_build(lap, lap.title)
-    elif (not commit_build(lap, subject) and lap_own_commits(lap, epic_branch)
-          and run(["git", "log", "-1", "--format=%s"], lap.worktree, None).strip() != subject):
-        run(["git", "commit", "--quiet", "--amend", "--message", subject], lap.worktree, env_as_factory())
+    staged = stage_work(lap)
+    env = env_as_factory()
+    if not lap_own_commits(lap, epic_branch):
+        if staged:
+            run(["git", "commit", "--quiet", "--message", subject or build_notes.LEFT_BEHIND_SUBJECT],
+                lap.worktree, env)
+    elif subject is None:
+        if staged:
+            run(["git", "commit", "--quiet", "--amend", "--no-edit"], lap.worktree, env)
+    elif staged or run(["git", "log", "-1", "--format=%s"], lap.worktree, None).strip() != subject:
+        run(["git", "commit", "--quiet", "--amend", "--message", subject], lap.worktree, env)
 
 
 def commit_left_behind_work(lap: Lap, epic_branch: str) -> None:
     """Folds the uncommitted work of the lap's worktree into the lap's own commit, whether the merge worker or an
-    earlier worker left it, so the epic branch keeps one commit per task and a rebase starts from a clean worktree.
-
-    A lap with no commit of its own gets a commit under the message commit_message_of_work_left_behind gives.
-    """
-    if not lap_own_commits(lap, epic_branch):
-        main_tree = settings_reader.main_worktree(lap.worktree, COMMAND_TIMEOUT_SECONDS)
-        commit_build(lap, commit_message_of_work_left_behind(lap, main_tree))
-    elif stage_work(lap):
-        run(["git", "commit", "--quiet", "--amend", "--no-edit"], lap.worktree, env_as_factory())
+    earlier worker left it, so a rebase starts from a clean worktree."""
+    commit_into_lap_commit(lap, epic_branch, None)
 
 
 def rebase_unfinished(lap: Lap) -> bool:
@@ -722,11 +698,11 @@ def build_done(lap: Lap, context: GateContext) -> list[Lap]:
         return count_try(lap, context.epic, unfiled, context.main_tree)
     try:
         notes = build_notes.read_notes(lap.scratch)
-        subject = bug_subject(lap, notes, context.main_tree)
+        subject = notes.subject_of_task(lap.title)
     except build_notes.NotesError as error:
         return count_try(lap, context.epic, f"the build notes are unusable: {error}", context.main_tree)
     build_notes.post_notes(lap.task, notes, lap.scratch, context.main_tree)
-    commit_build_work(lap, context.epic_branch, subject)
+    commit_into_lap_commit(lap, context.epic_branch, subject)
     if lap.track == FULL_TRACK:
         lap, arguments = lap_record.recording_findings(lap, "", "")
         run(["bd", "update", lap.task, *arguments], context.main_tree, env_as_factory())

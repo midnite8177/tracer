@@ -6,29 +6,28 @@ wrote in the task's close reason. Each path the epic changed belongs to the last
 no task commit touched belongs to the last task commit. A commit on main carries its task's message and holds each
 path it owns as the epic's final tree has it, and each path another task commit owns later as that task commit left
 it, so the last commit's tree is the tree the epic branch merged onto main would have. A task commit whose subject is no
-whole sentence, such as one that ends in an ellipsis or is a noun phrase, is refused with the task's id. So is the commit
-of a bug whose subject is the bug's title, because a bug's title states the problem and reads as if the commit caused
-it.
+whole sentence, such as one that ends in an ellipsis or is a noun phrase, is refused with the task's id. So is the
+commit of a task, of any type, whose subject is the task's title, because a title may state the problem the task was
+filed for and then reads as if the commit caused it, and one whose subject is the placeholder of a lap whose build never
+gave one.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
 
-from commands import BUG_TYPE, MAIN_REF, capture, run
+from build_notes import why_a_subject_cannot_head_a_commit
+from commands import MAIN_REF, capture, run
 from epic_reader import child_ids, shown_beads
-from report_text import is_fragment
 from settings_reader import Settings
 
 
 @dataclass(frozen=True)
 class TaskCommit:
-    """A commit of one task on the epic branch: its sha, the task that recorded it, with its title and whether it is a
-    bug, and its message."""
+    """A commit of one task on the epic branch: its sha, the task that recorded it, with its title, and its message."""
     sha: str
     task: str
     title: str
-    is_bug: bool
     message: str
 
 
@@ -39,7 +38,6 @@ def merged_task_commits(epic: str, branch: str, main_tree: Path) -> list[TaskCom
     listed = run(["git", "log", "--no-merges", "--topo-order", "--reverse", "--format=%H",
                   f"{MAIN_REF}..refs/heads/{branch}"], main_tree, None).split()
     return [TaskCommit(commit, str(recorded[commit].get("id")), str(recorded[commit].get("title") or ""),
-                       recorded[commit].get("issue_type") == BUG_TYPE,
                        run(["git", "log", "-1", "--format=%B", commit], main_tree, None))
             for commit in listed if commit in recorded]
 
@@ -49,18 +47,14 @@ def subject_of(message: str) -> str:
 
 
 def refuse_a_subject_that_cannot_land(each: TaskCommit, error: type[Exception]) -> None:
-    """Refuses the commit of a task whose subject is no whole sentence that says what the change does, and names the
-    task. A subject is refused when it stops before it says its point, as a title cut to length or a noun phrase does,
-    and when it is a bug's title, which states the problem and reads as if the commit caused it."""
+    """Refuses the commit of a task whose subject build_notes.why_a_subject_cannot_head_a_commit refuses, and names the
+    task."""
     subject = subject_of(each.message)
-    if is_fragment(subject):
-        raise error(f"the commit of task {each.task} has the subject {subject!r}, which stops before it says its "
-                    f"point, so nothing landed. Reword that commit on the epic branch to a whole sentence that says "
-                    f"what the change does, or give {each.task} a whole title, and run the gate again")
-    if each.is_bug and subject.casefold() == each.title.strip().casefold():
-        raise error(f"the commit of the bug {each.task} has its title {subject!r} as the subject, which states the "
-                    "problem and not what the change does, so nothing landed. Reword that commit on the epic branch "
-                    "to a sentence that says what the change does, and run the gate again")
+    why = why_a_subject_cannot_head_a_commit(subject, each.title)
+    if why is not None:
+        raise error(f"the commit of task {each.task} has the subject {subject!r}, which {why}, so nothing landed. "
+                    "Reword that commit on the epic branch to a whole sentence that says what the change does, and "
+                    "run the gate again")
 
 
 def paths_between(old: str, new: str, worktree: Path) -> list[str]:

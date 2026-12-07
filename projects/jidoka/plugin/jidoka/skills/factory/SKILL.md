@@ -320,14 +320,14 @@ the printed route, native Sonnet, with the prompt of a native batch.
      has none. A choice the bead, the epic, the glossary or an ADR does not
      settle, that is cheap to reverse, is an assumption. The scheduler
      posts each entry on the task, and the acceptance gate lists them. A
-     report that is not that object is a try. When the task is a bug (its
-     type is bug), the same object also holds `commit_subject`: one
-     sentence that says what the change does, such as "The card reader
-     keeps the last digit of a card number". The scheduler commits a bug
-     under it and not under the bug's title, which states the problem. A
-     bug's report without a `commit_subject` that is one whole line, a
-     whole sentence with a verb and not a noun phrase, and not its title is
-     a try;
+     report that is not that object is a try. For a task of any type, the
+     same object also holds `commit_subject`: one sentence that says what
+     the change does, such as "The card reader keeps the last digit of a
+     card number". The scheduler commits the task under it and not under
+     the task's title, which may state the problem the task was filed for.
+     A report without a `commit_subject` that is one whole line, a whole
+     sentence with a verb and not a noun phrase, and not the task's title
+     is a try;
    - this ending: the reply ends with one fenced `json` block, either
      `{"outcome": "done", "app": "<app>", "filter": "<filter>"}`, naming
      the app and the filter that run the build's targeted tests. The

@@ -43,8 +43,8 @@ class GateCase(test_validation.ValidationCase):
 
     def bug_epic_at_the_gate(self, task_count: int, trailer: str | None) -> tuple[str, list[str], str]:
         """A bug epic whose tasks each leave a file of their own and merge one after the other, brought to the gate;
-        returns the epic, its tasks in merge order and its epic branch. A worker commits its task under the task's
-        title and the trailer when one is given, and leaves its work uncommitted when it is None."""
+        returns the epic, its tasks in merge order and its epic branch. A worker commits its task under the subject its
+        build gives and the trailer when one is given, and leaves its work uncommitted when it is None."""
         epic = self.new_epic()
         tasks = [self.new_task_under(epic) for _ in range(task_count)]
         branch = self.hand_off(epic, {task: f"area-{index}" for index, task in enumerate(tasks)})
@@ -56,8 +56,8 @@ class GateCase(test_validation.ValidationCase):
             action = pending.pop(0)
             self.leave_in(Path(action["worktree"]), self.work_file(action["task"]), "built\n")
             if trailer is not None:
-                title = self.shown(action["task"])["title"]
-                fixture.git_commit_all(Path(action["worktree"]), f"{title}\n\n{trailer}")
+                subject = self.subject_given_to(action["task"])
+                fixture.git_commit_all(Path(action["worktree"]), f"{subject}\n\n{trailer}")
             printed = self.build_done(epic, action["task"])
             merged.append(action["task"])
             queued = {each["task"] for each in pending}
@@ -227,7 +227,7 @@ class MergeAttributionTests(GateCase):
         done = self.merge(epic)
 
         self.assertEqual(0, done.returncode, done.stderr)
-        self.assertEqual([self.shown(task)["title"] for task in tasks], self.landed_messages(main_before))
+        self.assertEqual([self.subject_given_to(task) for task in tasks], self.landed_messages(main_before))
 
     def test_a_bug_epic_lands_each_commit_with_the_attribution_trailer_when_the_repo_settings_ask_for_it(self):
         epic, tasks, _ = self.bug_epic_at_the_gate(2, self.TRAILER)
@@ -237,7 +237,7 @@ class MergeAttributionTests(GateCase):
         done = self.merge(epic)
 
         self.assertEqual(0, done.returncode, done.stderr)
-        self.assertEqual([f"{self.shown(task)['title']}\n\n{self.TRAILER}" for task in tasks],
+        self.assertEqual([f"{self.subject_given_to(task)}\n\n{self.TRAILER}" for task in tasks],
                          self.landed_messages(main_before))
 
 
@@ -361,9 +361,9 @@ class MergeClosesTheEpicTests(GateCase):
 
 
 class MergeOfABugEpicTests(GateCase):
-    def test_a_bug_epic_of_three_tasks_lands_three_commits_each_with_its_task_s_title_and_file(self):
+    def test_a_bug_epic_of_three_tasks_lands_three_commits_each_with_the_subject_its_build_gave_and_its_file(self):
         epic, tasks, branch = self.bug_epic_at_the_gate(3, None)
-        titles = [self.shown(task)["title"] for task in tasks]
+        subjects = [self.subject_given_to(task) for task in tasks]
         main_before = git(self.repo, "rev-parse", "main")
         work = git(self.repo, "rev-parse", f"{branch}^{{tree}}")
 
@@ -372,7 +372,7 @@ class MergeOfABugEpicTests(GateCase):
         landed = git(self.repo, "rev-parse", "main")
         self.assertEqual(0, done.returncode, done.stderr)
         self.assertEqual(landed, done.stdout.splitlines()[0])
-        self.assertEqual(titles, self.commit_subjects_since(main_before))
+        self.assertEqual(subjects, self.commit_subjects_since(main_before))
         commits = reversed(self.commits_on_main_since(main_before))
         self.assertEqual([[self.work_file(task)] for task in tasks],
                          [sorted(git(self.repo, "show", "--format=", "--name-only", commit).splitlines())
@@ -387,8 +387,8 @@ class MergeOfABugEpicTests(GateCase):
         self.rules("preset", epic, "bug-epic")
         [action] = self.lap_actions(self.next_printed(epic))
         self.leave_in(Path(action["worktree"]), self.work_file(task), "built\n")
-        fixture.git_commit_all(Path(action["worktree"]), "Missing: allow starts on other buckets in the scrip...")
         self.build_done(epic, task)
+        self.reword_the_commit_of(branch, task, "Missing: allow starts on other buckets in the scrip...")
         main_before = git(self.repo, "rev-parse", "main")
 
         done = self.merge(epic)
@@ -399,79 +399,34 @@ class MergeOfABugEpicTests(GateCase):
         self.assertEqual(main_before, git(self.repo, "rev-parse", "main"))
         self.assertIn(branch, self.branches())
 
-    def test_a_task_commit_whose_subject_is_a_fragment_is_refused_naming_its_task_and_nothing_lands(self):
-        epic = self.new_epic()
-        task = self.new_task_under(epic)
-        branch = self.hand_off(epic, {task: "till"})
-        self.rules("preset", epic, "bug-epic")
-        [action] = self.lap_actions(self.next_printed(epic))
-        self.leave_in(Path(action["worktree"]), self.work_file(task), "built\n")
-        fixture.git_commit_all(Path(action["worktree"]), "The protocol driver that")
-        self.build_done(epic, task)
-        main_before = git(self.repo, "rev-parse", "main")
-
-        done = self.merge(epic)
-
-        self.assertNotEqual(0, done.returncode)
-        self.assertIn(task, done.stderr)
-        self.assertIn("The protocol driver that", done.stderr)
-        self.assertEqual(main_before, git(self.repo, "rev-parse", "main"))
-        self.assertIn(branch, self.branches())
-
-    def new_bug_under(self, epic: str) -> str:
+    def reword_the_commit_of(self, branch: str, task: str, subject: str) -> None:
+        """Gives the last commit of the epic branch a new subject and records the new sha in the closed task's reason,
+        as a commit that reached the branch with that subject would be recorded."""
         type(self).count += 1
-        return self.create(f"A card reader drops the last digit {self.count}", "--type=bug", "--parent", epic,
-                           "--description", test_scheduler.ONE_SEAM)
+        tree = self.root / f"reword-tree-{self.count}"
+        git(self.repo, "worktree", "add", "-q", str(tree), branch)
+        git(tree, "commit", "-q", "--amend", "-m", subject)
+        sha = git(tree, "rev-parse", "HEAD")
+        git(self.repo, "worktree", "remove", "--force", str(tree))
+        self.bd_here("close", task, "--reason", f"{sha}: {subject}")
 
-    def epic_of_a_bug_and_a_task(self, notes_subject: str) -> tuple[str, str, str]:
-        """A bug epic whose bug and task each commit a file of their own and merge; returns the epic, the bug and the
-        task. The worker commits each under its title, and the bug's build notes give the subject."""
-        epic = self.new_epic()
-        bug, task = self.new_bug_under(epic), self.new_task_under(epic)
-        self.hand_off(epic, {bug: "area-bug", task: "area-task"})
-        self.rules("preset", epic, "bug-epic")
-        merged: list[str] = []
-        pending = self.lap_actions(self.next_printed(epic))
-        while pending:
-            action = pending.pop(0)
-            self.leave_in(Path(action["worktree"]), self.work_file(action["task"]), "built\n")
-            fixture.git_commit_all(Path(action["worktree"]), self.shown(action["task"])["title"])
-            if action["task"] == bug:
-                self.leave_in(Path(action["worktree"]), ".scratch/build-notes.json",
-                              json.dumps({"commit_subject": notes_subject}))
-            printed = self.build_done(epic, action["task"])
-            merged.append(action["task"])
-            queued = {each["task"] for each in pending}
-            pending += [each for each in self.lap_actions(printed)
-                        if each["task"] not in queued and each["task"] not in merged]
-        return epic, bug, task
-
-    def test_a_bug_s_commit_lands_under_the_subject_its_notes_give_whatever_the_worker_committed_it_under(self):
-        epic, _, task = self.epic_of_a_bug_and_a_task("The card reader keeps the last digit of a card number")
-        main_before = git(self.repo, "rev-parse", "main")
-
-        done = self.merge(epic)
-
-        self.assertEqual(0, done.returncode, done.stderr)
-        self.assertCountEqual(["The card reader keeps the last digit of a card number", self.shown(task)["title"]],
-                              self.commit_subjects_since(main_before))
-
-    def test_a_task_commit_whose_subject_is_a_noun_phrase_is_refused_naming_its_task_and_nothing_lands(self):
+    def test_a_task_commit_whose_subject_is_its_title_is_refused_naming_its_task_and_nothing_lands(self):
         epic = self.new_epic()
         task = self.new_task_under(epic)
         branch = self.hand_off(epic, {task: "till"})
         self.rules("preset", epic, "bug-epic")
         [action] = self.lap_actions(self.next_printed(epic))
         self.leave_in(Path(action["worktree"]), self.work_file(task), "built\n")
-        fixture.git_commit_all(Path(action["worktree"]), "The protocol driver")
         self.build_done(epic, task)
+        title = self.shown(task)["title"]
+        self.reword_the_commit_of(branch, task, title)
         main_before = git(self.repo, "rev-parse", "main")
 
         done = self.merge(epic)
 
         self.assertNotEqual(0, done.returncode)
         self.assertIn(task, done.stderr)
-        self.assertIn("The protocol driver", done.stderr)
+        self.assertIn(title, done.stderr)
         self.assertEqual(main_before, git(self.repo, "rev-parse", "main"))
         self.assertIn(branch, self.branches())
 
@@ -492,7 +447,7 @@ class MergeOfABugEpicTests(GateCase):
         self.assertEqual(sorted([self.work_file(tasks[2]), "tidy-notes.txt"]), self.files_of(third))
         self.assertEqual(work, git(self.repo, "rev-parse", f"{git(self.repo, 'rev-parse', 'main')}^{{tree}}"))
         self.assertEqual(self.commit_subjects_since(main_before),
-                         [self.shown(task)["title"] for task in tasks])
+                         [self.subject_given_to(task) for task in tasks])
 
     def test_a_bug_epic_that_main_moved_under_runs_the_full_suite_once_on_its_last_commit(self):
         epic, tasks, _ = self.bug_epic_at_the_gate(2, None)
@@ -509,35 +464,32 @@ class MergeOfABugEpicTests(GateCase):
 class SubjectThatCannotLandTests(unittest.TestCase):
     """The refusal of a task commit's subject as a plain function of the commit, with no repo."""
 
-    def refusal_of(self, message: str, is_bug: bool) -> str | None:
-        each = task_commits.TaskCommit("abc123", "shop-9", "A card reader drops the last digit", is_bug, message)
+    def refusal_of(self, message: str) -> str | None:
+        each = task_commits.TaskCommit("abc123", "shop-9", "A card reader drops the last digit", message)
         try:
             task_commits.refuse_a_subject_that_cannot_land(each, ValueError)
         except ValueError as refused:
             return str(refused)
         return None
 
-    def test_a_bug_s_commit_under_its_own_title_is_refused_naming_the_bug_and_the_title(self):
-        refused = self.refusal_of("A card reader drops the last digit\n\nBody.", True)
+    def test_a_commit_under_its_task_s_own_title_is_refused_naming_the_task_and_the_title(self):
+        refused = self.refusal_of("A card reader drops the last digit\n\nBody.")
 
         self.assertIsNotNone(refused)
         self.assertIn("shop-9", refused)
         self.assertIn("A card reader drops the last digit", refused)
 
-    def test_a_task_whose_title_is_the_subject_is_not_refused(self):
-        self.assertIsNone(self.refusal_of("A card reader drops the last digit", False))
-
     def test_a_subject_that_stops_before_its_point_is_refused_whether_it_ends_on_a_word_or_is_a_noun_phrase(self):
         for subject in ("The protocol driver that", "The protocol driver", "The protocol driver is cut off..."):
             with self.subTest(subject=subject):
-                refused = self.refusal_of(subject, False)
+                refused = self.refusal_of(subject)
 
                 self.assertIsNotNone(refused)
                 self.assertIn("shop-9", refused)
                 self.assertIn("stops before it says its point", refused)
 
     def test_a_subject_that_says_what_the_change_does_is_not_refused(self):
-        self.assertIsNone(self.refusal_of("The card reader keeps the last digit of a card number", True))
+        self.assertIsNone(self.refusal_of("The card reader keeps the last digit of a card number"))
 
 
 class MergeAtThePassCapTests(GateCase):

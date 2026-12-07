@@ -212,7 +212,31 @@ class SchedulerCase(unittest.TestCase):
         return json.loads(fixture.run([self.bd, "comments", bead, "--json"], self.repo) or "[]") or []
 
     def report(self, epic: str, task: str, outcome: str, *flags: str) -> subprocess.CompletedProcess:
+        if outcome == "done":
+            self.give_the_build_a_commit_subject(task)
         return self.launch(SCHEDULER, "report", epic, task, outcome, *flags)
+
+    def give_the_build_a_commit_subject(self, task: str) -> None:
+        """Adds a commit subject to the build notes a lap's worker left, or writes notes that hold only one, unless the
+        notes already hold a subject or are not a JSON object; every build has to give one."""
+        scratch = self.repo / ".worktrees" / f"lap-{task}" / ".scratch"
+        if not scratch.parent.exists():
+            return
+        path = scratch / "build-notes.json"
+        try:
+            notes = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        except ValueError:
+            return
+        if isinstance(notes, dict) and "commit_subject" not in notes:
+            scratch.mkdir(exist_ok=True)
+            path.write_text(json.dumps({**notes, "commit_subject": self.subject_given_to(task)}), encoding="utf-8")
+
+    def subject_given_to(self, task: str) -> str:
+        """The commit subject a build gets when its test leaves no notes of its own."""
+        return f"The card reader reads the card of {task}"
+
+    def report_without_a_commit_subject(self, epic: str, task: str, *flags: str) -> subprocess.CompletedProcess:
+        return self.launch(SCHEDULER, "report", epic, task, "done", *flags)
 
     def report_printed(self, epic: str, task: str, outcome: str, *flags: str) -> dict:
         done = self.report(epic, task, outcome, *flags)
@@ -876,7 +900,7 @@ class ManagerDrivesAnEpicTests(SchedulerCase):
         self.assertEqual(([], [second]), (after_first["actions"], [lap["task"] for lap in after_first["laps"]]))
         self.assertEqual(([], []), (self.lap_actions(after_second), after_second["laps"]))
         self.assertEqual(("closed", "closed"), (self.shown(first)["status"], self.shown(second)["status"]))
-        self.assertEqual([f"Add {first}.txt", f"Add {second}.txt"],
+        self.assertEqual([self.subject_given_to(first), self.subject_given_to(second)],
                          git(self.repo, "log", "--reverse", "--format=%s", f"{branch}~2..{branch}").splitlines())
         self.assertEqual(["-k test_card"], self.runs_of(first))
         self.assertEqual(["-k test_card"], self.runs_of(second))
@@ -964,55 +988,51 @@ class LinearEpicBranchTests(SchedulerCase):
 
         self.assertEqual("", git(self.repo, "rev-list", "--merges", f"{started}..{branch}"))
         self.assertEqual(started, git(self.repo, "rev-parse", f"{branch}~2"))
-        self.assertEqual([f"Add {first}.txt", f"Add {second}.txt"],
+        self.assertEqual([self.subject_given_to(first), self.subject_given_to(second)],
                          git(self.repo, "log", "--reverse", "--format=%s", f"{started}..{branch}").splitlines())
 
 
 class BuildCommitTests(SchedulerCase):
-    def test_a_done_build_s_uncommitted_work_merges_as_one_commit_named_by_the_task_title_under_the_git_user(self):
+    def test_a_done_build_s_uncommitted_work_merges_as_one_commit_under_the_subject_its_notes_give_and_the_git_user(
+            self):
         lap = self.open_one_lap()
         epic_head = git(self.repo, "rev-parse", lap.epic_branch)
         self.leave_in(lap.worktree, "card.txt", "built\n")
         self.leave_in(lap.worktree, "reader/card.py", "print('card')\n")
-
-        self.build_done(lap.epic, lap.task)
-
-        title = self.shown(lap.task)["title"]
-        self.assertEqual("closed", self.shown(lap.task)["status"])
-        self.assertEqual(epic_head, git(self.repo, "rev-parse", f"{lap.epic_branch}~1"))
-        self.assertEqual(f"{title}\n{JEFF}", git(self.repo, "log", "-1", "--format=%s%n%an", lap.epic_branch))
-        self.assertEqual(["card.txt", "reader/card.py"], self.files_of(lap.epic_branch))
-
-    def assert_one_build_try(self, lap: OpenLap) -> None:
-        self.assertEqual(("build", 1), (self.metadata(lap.task)["lap.stage"], self.metadata(lap.task)["lap.tries"]))
-
-    def test_a_bug_s_done_build_merges_as_one_commit_under_the_subject_its_notes_give(self):
-        lap = self.open_one_bug_lap("till")
-        self.leave_in(lap.worktree, "card.txt", "built\n")
         self.leave_a_commit_subject(lap, "The card reader keeps the last digit of a card number")
 
         self.build_done(lap.epic, lap.task)
 
         self.assertEqual("closed", self.shown(lap.task)["status"])
-        self.assertEqual("The card reader keeps the last digit of a card number",
-                         git(self.repo, "log", "-1", "--format=%s", lap.epic_branch))
+        self.assertEqual(epic_head, git(self.repo, "rev-parse", f"{lap.epic_branch}~1"))
+        self.assertEqual(f"The card reader keeps the last digit of a card number\n{JEFF}",
+                         git(self.repo, "log", "-1", "--format=%s%n%an", lap.epic_branch))
+        self.assertEqual(["card.txt", "reader/card.py"], self.files_of(lap.epic_branch))
 
-    def test_a_bug_s_build_whose_notes_give_no_commit_subject_counts_a_try_and_commits_nothing(self):
-        lap = self.open_one_bug_lap("till")
-        epic_head = git(self.repo, "rev-parse", lap.epic_branch)
-        self.leave_in(lap.worktree, "card.txt", "built\n")
+    def assert_one_build_try(self, lap: OpenLap) -> None:
+        self.assertEqual(("build", 1), (self.metadata(lap.task)["lap.stage"], self.metadata(lap.task)["lap.tries"]))
 
-        self.build_done(lap.epic, lap.task)
+    def test_a_build_whose_notes_give_no_commit_subject_counts_a_try_and_commits_nothing_whatever_the_task_s_type(
+            self):
+        for area, open_lap in (("till", self.open_lap_in), ("shelf", self.open_one_bug_lap)):
+            with self.subTest(area=area, open_lap=open_lap.__name__):
+                lap = open_lap(area)
+                epic_head = git(self.repo, "rev-parse", lap.epic_branch)
+                self.leave_in(lap.worktree, "card.txt", "built\n")
 
-        self.assert_one_build_try(lap)
-        self.assertTrue(any("commit_subject" in text and "the build notes are unusable" in text
-                            for text in self.texts(lap.task)))
-        self.assertFalse(any("could not be posted" in text for text in self.texts(lap.task)))
-        self.assertEqual(epic_head, git(self.repo, "rev-parse", lap.epic_branch))
-        self.assertEqual(epic_head, git(lap.worktree, "rev-parse", "HEAD"))
+                done = self.report_without_a_commit_subject(lap.epic, lap.task, "--app", "shop", "--filter",
+                                                            "test_card")
 
-    def test_a_bug_s_commit_subject_that_repeats_its_title_counts_a_try(self):
-        lap = self.open_one_bug_lap("till")
+                self.assertEqual(0, done.returncode, done.stderr)
+                self.assert_one_build_try(lap)
+                self.assertTrue(any("commit_subject" in text and "the build notes are unusable" in text
+                                    for text in self.texts(lap.task)))
+                self.assertFalse(any("could not be posted" in text for text in self.texts(lap.task)))
+                self.assertEqual(epic_head, git(self.repo, "rev-parse", lap.epic_branch))
+                self.assertEqual(epic_head, git(lap.worktree, "rev-parse", "HEAD"))
+
+    def test_a_commit_subject_that_repeats_the_task_s_title_counts_a_try(self):
+        lap = self.open_one_lap()
         self.leave_in(lap.worktree, "card.txt", "built\n")
         self.leave_a_commit_subject(lap, self.shown(lap.task)["title"])
 
@@ -1021,12 +1041,12 @@ class BuildCommitTests(SchedulerCase):
         self.assert_one_build_try(lap)
         self.assertTrue(any("title" in text for text in self.texts(lap.task)))
 
-    def test_a_bug_s_commit_subject_that_is_a_fragment_or_spans_lines_counts_a_try(self):
+    def test_a_commit_subject_that_is_a_fragment_or_spans_lines_counts_a_try(self):
         subjects = ("The card reader keeps the digit that", "The card reader keeps the digit\n\nIt did not.",
                     "The card reader digit")
         for index, subject in enumerate(subjects):
             with self.subTest(subject=subject):
-                lap = self.open_one_bug_lap(f"till-{index}")
+                lap = self.open_lap_in(f"till-{index}")
                 self.leave_in(lap.worktree, "card.txt", "built\n")
                 self.leave_a_commit_subject(lap, subject)
 
@@ -1034,17 +1054,8 @@ class BuildCommitTests(SchedulerCase):
 
                 self.assert_one_build_try(lap)
 
-    def test_a_task_that_is_not_a_bug_still_merges_under_its_title_whatever_its_notes_say(self):
+    def test_a_build_that_committed_its_own_work_and_left_a_clean_tree_gives_that_commit_the_subject(self):
         lap = self.open_one_lap()
-        self.leave_in(lap.worktree, "card.txt", "built\n")
-        self.leave_a_commit_subject(lap, "The card reader reads a card")
-
-        self.build_done(lap.epic, lap.task)
-
-        self.assertEqual(self.shown(lap.task)["title"], git(self.repo, "log", "-1", "--format=%s", lap.epic_branch))
-
-    def test_a_bug_s_build_that_committed_its_own_work_and_left_a_clean_tree_gives_that_commit_the_subject(self):
-        lap = self.open_one_bug_lap("till")
         self.commit_in(lap.worktree, "card.txt", "built\n")
         self.leave_a_commit_subject(lap, "The card reader keeps the last digit of a card number")
 
@@ -1092,14 +1103,6 @@ class BuildCommitTests(SchedulerCase):
                       "back to the build.", self.texts(lap.task))
         self.assertEqual(epic_head, git(lap.worktree, "rev-parse", "HEAD"))
         self.assertEqual(epic_head, git(self.repo, "rev-parse", lap.epic_branch))
-
-    def test_a_build_that_committed_its_own_work_and_left_a_clean_tree_gets_no_second_commit(self):
-        lap = self.open_one_lap()
-        built = self.commit_in(lap.worktree, "card.txt", "built\n")
-
-        self.build_done(lap.epic, lap.task)
-
-        self.assertEqual(built, git(self.repo, "rev-parse", lap.epic_branch))
 
 
 class BuildOutcomeTests(SchedulerCase):
@@ -1501,12 +1504,12 @@ class MergeWorkerTests(SchedulerCase):
 class MergedLapTests(SchedulerCase):
     def test_a_merged_lap_closes_its_task_naming_the_commit_and_leaves_no_worktree_or_lap_branch(self):
         lap = self.open_one_lap()
-        built = self.commit_in(lap.worktree, "card.txt", "built\n")
+        self.commit_in(lap.worktree, "card.txt", "built\n")
 
         self.build_done(lap.epic, lap.task)
 
         shown = self.shown(lap.task)
-        self.assertEqual(built, git(self.repo, "rev-parse", lap.epic_branch))
+        built = git(self.repo, "rev-parse", lap.epic_branch)
         self.assertEqual(("closed", f"{built}: merged into {lap.epic_branch}", "merged"),
                          (shown["status"], shown["close_reason"], (shown.get("metadata") or {}).get("lap.stage")))
         self.assertFalse(lap.worktree.exists())
@@ -1519,14 +1522,14 @@ class MergedLapTests(SchedulerCase):
         self.bd_here("dep", "add", second, "--blocked-by", first)
         branch = self.hand_off(epic, {first: "till", second: "receipts"})
         [action] = self.next_printed(epic)["actions"]
-        built = self.commit_in(Path(action["worktree"]), "card.txt", "built\n")
+        self.commit_in(Path(action["worktree"]), "card.txt", "built\n")
 
         printed = self.build_done(epic, first)
 
         [opened] = printed["actions"]
         self.assertEqual(("build", second), (opened["action"], opened["task"]))
-        self.assertEqual(built, git(Path(opened["worktree"]), "rev-parse", "HEAD"))
-        self.assertEqual(built, git(self.repo, "rev-parse", branch))
+        self.assertEqual(git(self.repo, "rev-parse", branch), git(Path(opened["worktree"]), "rev-parse", "HEAD"))
+        self.assertEqual(self.subject_given_to(first), git(self.repo, "log", "-1", "--format=%s", branch))
 
     def test_a_clean_main_checkout_with_the_epic_branch_checked_out_gets_the_merged_files(self):
         lap = self.open_one_lap()
@@ -2768,6 +2771,7 @@ class EpicBranchMovesBeforeTheGateTests(SchedulerCase):
         lock.parent.mkdir(parents=True, exist_ok=True)
         lock.write_text(f"{os.getpid()}\n", encoding="utf-8")
         self.addCleanup(lambda: lock.unlink(missing_ok=True))
+        self.give_the_build_a_commit_subject(lap.task)
         command = fixture.launch_command(LAUNCHER, [str(SCHEDULER), "report", lap.epic, lap.task, "done", "--app",
                                                     "shop", "--filter", "test_card"])
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,

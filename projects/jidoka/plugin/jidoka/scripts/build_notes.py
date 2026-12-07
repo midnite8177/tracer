@@ -6,8 +6,9 @@ object whose `assumptions` and `public_api_changes` are each a list of plain sen
 scheduler reads the report once, into a BuildNotes, and a build that ended done has each entry posted on its task from
 that value as a comment that starts with `assumption:` or `public API change:`, which gate_items.py lists.
 
-A build of a bug also gives `commit_subject`, one sentence that says what the change does. The scheduler commits the
-bug under it, because the bug's title states the problem, and the acceptance gate lists the commit under that subject.
+A build also gives `commit_subject`, one sentence that says what the change does. The scheduler commits the task under
+it, whatever the task's type, because a task's title may state the problem it was filed for, and the acceptance gate
+lists the commit under that subject.
 """
 from __future__ import annotations
 
@@ -24,8 +25,26 @@ ASSUMPTIONS = "assumptions"
 API_CHANGES = "public_api_changes"
 
 
+LEFT_BEHIND_SUBJECT = "Keep the work a lap left behind until its build says what the change does"
+
+
 class NotesError(Exception):
     """A reason a build-notes report cannot be posted, worded for the worker that writes the next one."""
+
+
+def why_a_subject_cannot_head_a_commit(subject: str, title: str) -> str | None:
+    """Why a subject cannot head the commit of a task with this title, as a clause that follows the subject, or None
+    when it can. The build checks the subject it is given with it, and the landing checks the subject each task commit
+    holds, so that both hold one rule and each words only its own advice. A subject must be a whole sentence that says
+    what the change does, so it cannot be the task's title, which may state the problem and then reads as if the commit
+    caused it, nor a fragment, nor the placeholder that holds a lap's work until its build gives a subject."""
+    if subject == LEFT_BEHIND_SUBJECT:
+        return "is the placeholder that holds a lap's work until its build says what the change does"
+    if subject.casefold() == title.strip().casefold():
+        return "is the task's title, which may state the problem and not what the change does"
+    if is_fragment(subject):
+        return "stops before it says its point"
+    return None
 
 
 def entries_of(report: dict, key: str) -> list[str]:
@@ -43,22 +62,19 @@ class BuildNotes:
     commit_subject: str | None
     comments: tuple[str, ...]
 
-    def subject_of_bug(self, title: str) -> str:
-        """The subject the report gives a bug's commit, one sentence that says what the change does. It must be one line
-        that is neither the bug's title nor a fragment; anything else raises NotesError, because a bug's title states
-        the problem and would read as if the commit caused it."""
+    def subject_of_task(self, title: str) -> str:
+        """The subject the report gives a task's commit, one sentence that says what the change does. It must be one
+        line that why_a_subject_cannot_head_a_commit accepts; anything else raises NotesError."""
         subject = self.commit_subject
         if subject is None:
-            raise NotesError(f"a bug's build must write {NOTES_REPORT} with a `{COMMIT_SUBJECT}`: one sentence that "
+            raise NotesError(f"a build must write {NOTES_REPORT} with a `{COMMIT_SUBJECT}`: one sentence that "
                              "says what the change does")
         if "\n" in subject:
             raise NotesError(f"the `{COMMIT_SUBJECT}` in {NOTES_REPORT} must be one line")
-        if subject.casefold() == title.strip().casefold():
-            raise NotesError(f"the `{COMMIT_SUBJECT}` in {NOTES_REPORT} is the bug's title, which states the problem; "
-                             "write a sentence that says what the change does")
-        if is_fragment(subject):
-            raise NotesError(f"the `{COMMIT_SUBJECT}` in {NOTES_REPORT} stops before it says its point; write a whole "
-                             "sentence that says what the change does")
+        why = why_a_subject_cannot_head_a_commit(subject, title)
+        if why is not None:
+            raise NotesError(f"the `{COMMIT_SUBJECT}` in {NOTES_REPORT} {why}; write a whole sentence that says what "
+                             "the change does")
         return subject
 
 

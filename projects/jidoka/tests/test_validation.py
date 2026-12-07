@@ -162,7 +162,6 @@ class ValidationCase(test_scheduler.SchedulerCase):
 class ValidationReachesTheGateTests(ValidationCase):
     def test_the_manager_drives_an_epic_until_it_carries_the_human_label_a_gate_state_and_a_gate_comment(self):
         epic, task, branch = self.finish_epic_but_for_the_last_report()
-        title = self.shown(task)["title"]
 
         printed = self.build_done(epic, task)
 
@@ -171,7 +170,7 @@ class ValidationReachesTheGateTests(ValidationCase):
         self.assertIn("human", shown["labels"])
         self.assertEqual("waiting", (shown.get("metadata") or {}).get("gate.state"))
         [comment] = self.gate_comments(epic)
-        self.assertIn(f"{git(self.repo, 'rev-parse', branch)[:7]} {title}", comment)
+        self.assertIn(f"{git(self.repo, 'rev-parse', branch)[:7]} {self.subject_given_to(task)}", comment)
         self.assertIn("7 tests, 2 skipped", comment)
         self.assertIn(f"- shop, window tests: {HAND_RUN_REASON}\n  {HAND_RUN_COMMAND}", comment)
 
