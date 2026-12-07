@@ -747,7 +747,7 @@ the printed route, native Sonnet, with the prompt of a native batch.
    Actions whose `action` is `review` come together, one for each lane that
    runs, and have no task: the tidy is done. The `comments`, `standards` and
    `spec` lanes run on every review, and the `design` lane only on the epic's
-   first review. Start one lap worker for each, side by side. The `comments` and
+   first review. Start one lap worker for each whose `reported` is false, side by side. The `comments` and
    `standards` lanes run on the standard tier's route, the `design` lane on the
    deep tier's route, and the `spec` lane on the second tier's route, from
    `bench.py route second`. Each worker has the first line
@@ -774,6 +774,11 @@ the printed route, native Sonnet, with the prompt of a native batch.
    `{"outcome": "done"}` or `{"outcome": "failed", "why": "<one line>"}`.
    Write the event line `<epic-id> review started: <lane> lane, <files> files
    on <base>..<head>` for each.
+
+   An action whose `reported` is true already has its lane's report in the
+   worktree, left by an earlier run: start no worker for it and write no
+   event line. When every action's `reported` is true, start no worker and
+   report the review at once.
 
    When the second tier's route has the harness `codex`, the `spec` lane is
    no agent. Run `codex_lane.py <epic-id> --worktree <worktree> --report

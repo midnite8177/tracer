@@ -23,8 +23,18 @@ and its action carries `hints`: the functions lizard_hints.py found added or gro
 fixed point. `settle` adds a finding of low confidence to the Design lane's for each hint, so the gate lists it and
 nothing fixes it, files it or holds the pass.
 
+A restart after a failed `settle` finds the worktree at the same head and its reports in place. The actions print only
+the lanes whose report is missing or unusable, because only those need a worker. When every lane's report is in place,
+the one action is `report-review`, which starts no worker and is the report of the review, so the manager starts what is
+printed and counts nothing.
+
 `settle` takes the reports of the lanes that ran at once, and refuses, writing nothing, when one is missing or
-unusable. A finding of low confidence is never fixed: it joins the epic's `review.low`, which the gate comment lists. A finding
+unusable. It files the large findings, comments on the epic, and then writes the epic's metadata in one `bd update`
+that reads it from a file, because the findings of a large review can pass the length of a command line, and posts the
+comment from a file for the same reason. It removes the review worktree last, so a call that failed on the way leaves
+the worktree and the reports for the next call. What `settle` did before the metadata is saved is kept in the epic's
+`review.filing`, for the head it covers: the task each large finding became, and whether the comment was posted. A call
+that runs again on that head files and posts only what the record lacks, and the save takes the record off. A finding of low confidence is never fixed: it joins the epic's `review.low`, which the gate comment lists. A finding
 that holds `deleted` is the exception: it goes to the fix worker whatever its size and confidence.
 A small or medium finding of high or medium confidence goes to the one fix worker, as the `fix` action, kept in
 `review.fixes` until the fix settles. A large finding becomes an open task outside the epic, linked discovered-from
@@ -52,15 +62,15 @@ Everything here writes to bd with BEADS_ACTOR set to jidoka.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import design_findings
 import lizard_hints
 import pass_ledger
 import pass_support
-from commands import (FACTORY_ACTOR, SCRATCH_FOLDER, capture, env_as_factory, metadata_of, read_bead, run,
-                      set_metadata, unset_metadata)
+from commands import (FACTORY_ACTOR, SCRATCH_FOLDER, MetadataChange, capture, comment_from_file, env_as_factory,
+                      metadata_of, read_bead, run, set_metadata, unset_metadata, update_metadata)
 from epic_branch import required_head
 from epic_task import FoundWork, file_found_outside, paths_in
 from pass_support import (MAIN_BRANCH, Committed, Narrowed, PassError, Stage, StageToRun, accepts_any_change, epic_files,
@@ -80,6 +90,7 @@ SIZES = (SMALL, MEDIUM, LARGE)
 HIGH, LOW = "high", "low"
 CONFIDENCES = (HIGH, MEDIUM, LOW)
 REVIEW_ACTION = "review"
+REPORT_REVIEW_ACTION = "report-review"
 FIX_ACTION = "fix"
 REVIEW_PREFIX = "review-"
 FIX_PREFIX = "fix-"
@@ -90,6 +101,7 @@ HEAD_KEY = "review.head"
 LOW_KEY = "review.low"
 FIXES_KEY = "review.fixes"
 DESIGNED_KEY = "review.designed"
+FILING_KEY = "review.filing"
 
 
 class ReviewError(PassError):
@@ -169,8 +181,21 @@ class ReviewToRun:
     def report(self, lane: str) -> Path:
         return self.worktree / SCRATCH_FOLDER / f"{REPORT_PREFIX}{lane}.json"
 
+    def is_reported(self, lane: str) -> bool:
+        """Whether the lane's report is still in the worktree and `settle` can read it, so the lane needs no worker."""
+        try:
+            lane_findings(self.report(lane), lane)
+        except ReviewError:
+            return False
+        return True
+
     def actions(self) -> list[dict]:
-        return [self.action(lane) for lane in self.lanes]
+        """The `review` action of each lane that has no report to read, or, when every lane has one, the
+        `report-review` action alone, which starts no worker."""
+        unreported = [lane for lane in self.lanes if not self.is_reported(lane)]
+        if not unreported:
+            return [{"action": REPORT_REVIEW_ACTION, "epic": self.epic}]
+        return [self.action(lane) for lane in unreported]
 
     def action(self, lane: str) -> dict:
         printed = {"action": REVIEW_ACTION, "lane": lane, "epic": self.epic, "branch": self.branch,
@@ -393,15 +418,57 @@ def found_work(epic: str, finding: Finding) -> FoundWork:
     return FoundWork(finding.title, what, finding.demo, finding.seams, place)
 
 
-def file_large(epic: str, large: list[Finding], main_tree: Path) -> list[str]:
-    """Files each large finding outside the epic, linked discovered-from to the epic, for a bench or a later epic. The
-    Design lane's findings go to design_findings, which keys and sights them; the others become tasks with no area,
-    so no lap of this epic takes them."""
-    others = [file_found_outside(found_work(epic, each), epic, main_tree)
-              for each in large if each.lane != DESIGN]
-    problems = [design_findings.Problem(each.file, each.line, each.title, each.note)
-                for each in large if each.lane == DESIGN and each.file is not None]
-    return others + [each.bead for each in design_findings.settle(epic, problems, main_tree)]
+@dataclass(frozen=True)
+class Filing:
+    """What `settle` did on a head before it saved the review: the task each large finding became, under a key that
+    names the finding, and whether it posted the review comment. Filing a task and sighting a design finding are not
+    repeatable, so a call that runs again on the same head does only what this record lacks."""
+    head: str
+    filed: dict[str, str]
+    commented: bool
+
+    @staticmethod
+    def kept_by(shown: dict, head: str) -> Filing:
+        """The record the epic keeps for the head, or an empty one when it keeps none or keeps one for another head."""
+        none = Filing(head, {}, False)
+        value = metadata_of(shown).get(FILING_KEY)
+        try:
+            held = json.loads(value) if isinstance(value, str) else value
+            if not isinstance(held, dict) or held["head"] != head:
+                return none
+            return Filing(head, {str(key): str(bead) for key, bead in held["filed"].items()}, held["commented"] is True)
+        except (ValueError, KeyError, AttributeError):
+            return none
+
+    def as_json(self) -> str:
+        return json.dumps({"head": self.head, "filed": self.filed, "commented": self.commented})
+
+
+def kept_in(epic: str, filing: Filing, main_tree: Path) -> Filing:
+    """Saves the record on the epic, so a call that fails later finds what this one did, and returns it."""
+    update_metadata(epic, MetadataChange({FILING_KEY: filing.as_json()}, ()), main_tree, env_as_factory())
+    return filing
+
+
+def task_key(finding: Finding) -> str:
+    return json.dumps(finding.fields(), sort_keys=True)
+
+
+def file_large(epic: str, large: list[Finding], filing: Filing, main_tree: Path) -> Filing:
+    """Files each large finding that the record lacks outside the epic, linked discovered-from to the epic, for a bench
+    or a later epic, and keeps the record after each. The Design lane's findings go to design_findings, which keys and
+    sights them, one finding at a time under its own key for a problem; the others become tasks with no area, so no
+    lap of this epic takes them."""
+    for each in (found for found in large if found.lane != DESIGN):
+        if task_key(each) not in filing.filed:
+            bead = file_found_outside(found_work(epic, each), epic, main_tree)
+            filing = kept_in(epic, replace(filing, filed={**filing.filed, task_key(each): bead}), main_tree)
+    for each in (found for found in large if found.lane == DESIGN and found.file is not None):
+        problem = design_findings.Problem(each.file, each.line, each.title, each.note)
+        if problem.key not in filing.filed:
+            [settled] = design_findings.settle(epic, [problem], main_tree)
+            filing = kept_in(epic, replace(filing, filed={**filing.filed, problem.key: settled.bead}), main_tree)
+    return filing
 
 
 def review_comment(owed: ReviewToRun, findings: list[Finding], fixes: list[Finding], large: list[Finding],
@@ -427,14 +494,19 @@ def settle(epic: str, branch: str, settings: Settings, home: Path, main_tree: Pa
     large = [each for each in findings if each.is_large]
     unsure = [each for each in findings if each.is_unsure]
     kept_unsure = stored_findings(shown, LOW_KEY) + unsure
-    remove_worktree(owed.worktree, main_tree)
     env = env_as_factory()
-    run(["bd", "comment", epic, review_comment(owed, findings, fixes, large, unsure)], main_tree, env)
-    owed_fix = set_metadata((FIXES_KEY, as_json(fixes))) if fixes else []
-    designed = set_metadata((DESIGNED_KEY, 1)) if DESIGN in owed.lanes else []
-    run(["bd", "update", epic, *set_metadata((HEAD_KEY, owed.head)), *pass_ledger.counted_by_review(shown),
-         *set_metadata((LOW_KEY, as_json(kept_unsure))), *owed_fix, *designed], main_tree, env)
-    return Reviewed(owed.head, fixes, file_large(epic, large, main_tree), unsure)
+    filing = file_large(epic, large, Filing.kept_by(shown, owed.head), main_tree)
+    if not filing.commented:
+        comment_from_file(epic, review_comment(owed, findings, fixes, large, unsure), main_tree, env)
+        filing = kept_in(epic, replace(filing, commented=True), main_tree)
+    saved: dict[str, object] = {HEAD_KEY: owed.head, LOW_KEY: as_json(kept_unsure)}
+    if fixes:
+        saved[FIXES_KEY] = as_json(fixes)
+    if DESIGN in owed.lanes:
+        saved[DESIGNED_KEY] = 1
+    update_metadata(epic, pass_ledger.counted_by_review(shown).also(saved, FILING_KEY), main_tree, env)
+    remove_worktree(owed.worktree, main_tree)
+    return Reviewed(owed.head, fixes, list(filing.filed.values()), unsure)
 
 
 def served_by(path: str, findings: list[Finding]) -> list[Finding]:

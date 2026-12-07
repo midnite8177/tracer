@@ -26,6 +26,9 @@ TESTS_BASE = "4e1d2c3b4a5968778695a4b3c2d1e0f9a8b7c6d5"
 TESTS_COMMAND = '"/usr/bin/python3" "/tmp/runner.py" "/tmp/runs" -k test_card'
 MISSING = "nope-1"
 REFUSED_KEYS = {"a hyphen": "app-check", "a colon": "route:native", "a space": "app check"}
+METADATA_IN_A_FILE = {"review.fixes": json.dumps([{"title": "Long function", "line": 3}]), "review.passes": 2,
+                      "factory.head": "1234567"}
+COMMENT_IN_A_FILE = "Review of a..b over 2 files: 2 findings.\n- standards, small, high: till.txt Long function"
 FAILING_STEPS = {"show a bead that does not exist", "claim a task another actor holds",
                  *(f"set a metadata key with {what}" for what in REFUSED_KEYS)}
 
@@ -167,6 +170,10 @@ class Play:
                   "--set-metadata", "tests.result=pass")
         self.call("post a comment as jidoka", "jidoka", "comment", first, "Build try 1 of 3 failed: red.")
         self.call("post a comment with no actor", None, "comment", first, "Looked at it.")
+        with tempfile.TemporaryDirectory() as folder:
+            held = Path(folder) / "comment.md"
+            held.write_text(COMMENT_IN_A_FILE, encoding="utf-8")
+            self.call("post a comment from a file", "jidoka", "comment", first, "--file", str(held))
         self.call("park a task", "jidoka", "update", second, "--status=open", "--assignee=", "--add-label=human",
                   "--set-metadata", "lap.stage=parked", "--set-metadata", "lap.tries=3")
         self.show("show the epic and its tasks", epic, first, second)
@@ -204,6 +211,11 @@ class Play:
         self.call("set a key and unset one the bead lacks", "Jeff Contract", "update", loose, "--set-metadata",
                   "kept=2", "--unset-metadata", "absent")
         self.show("show a bead after unsetting a key it lacked", loose)
+        with tempfile.TemporaryDirectory() as folder:
+            held = Path(folder) / "metadata.json"
+            held.write_text(json.dumps(METADATA_IN_A_FILE), encoding="utf-8")
+            self.call("set metadata from a file", "Jeff Contract", "update", loose, "--metadata", f"@{held}")
+        self.show("show a bead whose metadata came from a file", loose)
         other = self.create("create a second epic", "other", "--title", "Print the receipts", "--type=epic")
         self.call("move a task to another epic", "Jeff Contract", "update", loose, f"--parent={other}")
         self.show("show a moved task and its new epic", loose, other)
@@ -290,6 +302,15 @@ class FakeBdContractTests(unittest.TestCase):
         self.assert_same("show a bead whose metadata key was unset")
         [shown] = self.fake.calls["show a bead whose metadata key was unset"].printed
         self.assertEqual({"kept": 1}, shown["metadata"])
+
+    def test_metadata_passed_in_a_file_is_merged_into_the_bead_s_and_keeps_each_value_as_the_file_holds_it(self):
+        self.assert_same("show a bead whose metadata came from a file")
+        [shown] = self.fake.calls["show a bead whose metadata came from a file"].printed
+        self.assertEqual({"kept": 2, **METADATA_IN_A_FILE}, shown["metadata"])
+
+    def test_a_comment_posted_from_a_file_has_the_file_s_text_on_both(self):
+        self.assert_same("read a task's comments")
+        self.assertIn(COMMENT_IN_A_FILE, [each["text"] for each in self.fake.calls["read a task's comments"].printed])
 
     def test_a_closed_task_shows_its_close_reason_and_the_task_that_waited_on_it_sees_it_closed(self):
         self.assert_same("show a closed task and the task that waited on it")

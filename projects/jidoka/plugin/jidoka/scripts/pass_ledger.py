@@ -28,7 +28,7 @@ import cleanup
 import park
 import routes
 import tidy
-from commands import env_as_factory, metadata_of, read_bead, run, set_metadata, unset_metadata
+from commands import MetadataChange, env_as_factory, metadata_of, read_bead, unset_metadata, update_metadata
 from pass_support import PassError, count_of
 
 PASSES_KEY = "review.passes"
@@ -39,32 +39,31 @@ NEXT_PASS = "Run another pass"
 LAND = "Land what the epic holds"
 
 
-def counted_by_review(shown: dict) -> list[str]:
-    """The metadata a settled review writes to count its pass and to flag that the pass has been counted."""
-    return set_metadata((PASSES_KEY, count_of(shown, PASSES_KEY) + 1), (REVIEWED_KEY, 1))
+def counted_by_review(shown: dict) -> MetadataChange:
+    """The change a settled review writes to count its pass and to flag that the pass has been counted."""
+    return MetadataChange({PASSES_KEY: count_of(shown, PASSES_KEY) + 1, REVIEWED_KEY: 1}, ())
 
 
-def counted_at_the_end(epic: str, main_tree: Path) -> list[str]:
-    """The metadata that counts the epic's pass at its end, unless its review already did, and then takes the
+def counted_at_the_end(epic: str, main_tree: Path) -> MetadataChange:
+    """The change that counts the epic's pass at its end, unless its review already did, and then takes the
     review's flag off, so the next pass starts unreviewed."""
     shown = read_bead(epic, main_tree)
     if metadata_of(shown).get(REVIEWED_KEY):
-        return unset_metadata(REVIEWED_KEY)
-    return set_metadata((PASSES_KEY, count_of(shown, PASSES_KEY) + 1))
+        return MetadataChange({}, (REVIEWED_KEY,))
+    return MetadataChange({PASSES_KEY: count_of(shown, PASSES_KEY) + 1}, ())
 
 
 def end_pass(epic: str, main_tree: Path) -> None:
     """Ends the epic's pass red: counts it, and takes the test cleanup's and the tidy's state off the epic, so the
     next pass starts with a test cleanup and a tidy."""
-    counted = counted_at_the_end(epic, main_tree)
-    run(["bd", "update", epic, *unset_metadata(cleanup.STATE_KEY, tidy.STATE_KEY), *counted], main_tree,
-        env_as_factory())
+    counted = counted_at_the_end(epic, main_tree).also({}, cleanup.STATE_KEY, tidy.STATE_KEY)
+    update_metadata(epic, counted, main_tree, env_as_factory())
 
 
 def end_clean_pass(epic: str, main_tree: Path) -> None:
     """Ends the epic's pass clean, on its way to the acceptance gate: counts it, and leaves the test cleanup's and the
     tidy's state as they are."""
-    run(["bd", "update", epic, *counted_at_the_end(epic, main_tree)], main_tree, env_as_factory())
+    update_metadata(epic, counted_at_the_end(epic, main_tree), main_tree, env_as_factory())
 
 
 def restarted_pass() -> list[str]:

@@ -171,9 +171,42 @@ def set_metadata(*pairs: tuple[str, object]) -> list[str]:
     return [argument for key, value in pairs for argument in ("--set-metadata", f"{key}={value}")]
 
 
+def comment_from_file(bead: str, text: str, cwd: Path, env: dict[str, str] | None) -> str:
+    """Runs `bd comment` on the bead with the text passed as `--file <path>`, as `run` does. A comment on the command
+    line counts against the operating system's limit on a command, and a review comment holds a line for every
+    finding; a file has no such limit."""
+    with tempfile.TemporaryDirectory() as folder:
+        written = Path(folder) / "comment.md"
+        written.write_text(text, encoding="utf-8")
+        return run(["bd", "comment", bead, "--file", str(written)], cwd, env)
+
+
 def unset_metadata(*keys: str) -> list[str]:
     """The `--unset-metadata key` arguments of a `bd update`, one for each key."""
     return [argument for key in keys for argument in ("--unset-metadata", key)]
+
+
+@dataclass(frozen=True)
+class MetadataChange:
+    """The metadata a `bd update` sets, each key with its value, and the keys it takes off. A module that owns some
+    keys of a bead returns its change in this form, and `update_metadata` turns it into the call."""
+    assigned: Mapping[str, object]
+    removed: tuple[str, ...]
+
+    def also(self, assigned: Mapping[str, object], *removed: str) -> MetadataChange:
+        """This change with more keys set, and more taken off."""
+        return MetadataChange({**self.assigned, **assigned}, (*self.removed, *removed))
+
+
+def update_metadata(bead: str, change: MetadataChange, cwd: Path, env: dict[str, str] | None) -> str:
+    """Runs `bd update` on the bead with the change, as `run` does. The values go in `--metadata @<file>`, because a
+    metadata value on the command line counts against the operating system's limit on a command, and the findings of a
+    large review can pass the Windows limit; a file has no such limit. bd merges the file's keys into the bead's."""
+    with tempfile.TemporaryDirectory() as folder:
+        written = Path(folder) / "metadata.json"
+        written.write_text(json.dumps(dict(change.assigned)), encoding="utf-8")
+        held = ["--metadata", f"@{written}"] if change.assigned else []
+        return run(["bd", "update", bead, *held, *unset_metadata(*change.removed)], cwd, env)
 
 
 def metadata_of(bead: dict) -> dict:

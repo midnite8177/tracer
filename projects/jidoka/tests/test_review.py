@@ -8,6 +8,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import fake_bd  # noqa: E402
 import jidoka_fixture as fixture  # noqa: E402
 import test_scheduler  # noqa: E402
 import test_validation  # noqa: E402
@@ -117,7 +118,7 @@ class ReviewLanesTests(ReviewCase):
         self.assertEqual(1, done.returncode)
         self.assertIn("size", done.stderr)
         self.assertNotIn("review.head", self.metadata(epic))
-        self.assertEqual(4, len(self.review_actions_of(self.next_printed(epic))))
+        self.assertEqual(["standards"], [each["lane"] for each in self.review_actions_of(self.next_printed(epic))])
 
     def test_a_finding_with_a_confidence_outside_high_medium_and_low_is_refused(self):
         epic, printed = self.finish_epic_at_the_review()
@@ -145,6 +146,109 @@ class ReviewLanesTests(ReviewCase):
 
         self.assertEqual("pass", moved["validation"]["result"])
         self.assertIn("human", self.shown(epic)["labels"])
+
+
+class SavingTheReviewTests(ReviewCase):
+    MANY = {"standards": [finding(f"Long function {number}", "small", "high") for number in range(100)],
+            "spec": [finding("Split the till module", "large", "high")]}
+
+    def make_the_save_fail(self) -> Path:
+        """Puts a bd first on the PATH that refuses the `bd update` that saves the review, the one whose --metadata
+        file holds review.head, while the returned file exists, and answers every other call as the fake does."""
+        marker = self.root / "bd-save-fails"
+        marker.write_text("", encoding="utf-8")
+        fixture.write_executable(self.bin / "bd", "\n".join([
+            f"#!{sys.executable}",
+            "import os, subprocess, sys",
+            "args = sys.argv[1:]",
+            "saves = args[:1] == ['update'] and '--metadata' in args and "
+            "'review.head' in open(args[args.index('--metadata') + 1][1:], encoding='utf-8').read()",
+            f"if os.path.exists({str(marker)!r}) and saves:",
+            "    print('bd: the command line is too long', file=sys.stderr)",
+            "    sys.exit(1)",
+            f"sys.exit(subprocess.call([sys.executable, {str(Path(fake_bd.__file__).resolve())!r}, "
+            "*sys.argv[1:]]))",
+            ""]))
+        self.addCleanup(lambda: fixture.write_forwarder(
+            self.bin / "bd", [sys.executable, str(Path(fake_bd.__file__).resolve())]))
+        return marker
+
+    def lanes_to_run(self, epic: str) -> list[str]:
+        return [each["lane"] for each in self.review_actions_of(self.next_printed(epic))]
+
+    def review_comments(self, epic: str) -> list[str]:
+        return [str(each["text"]) for each in self.comments(epic) if str(each["text"]).startswith("Review of ")]
+
+    def test_a_review_with_a_hundred_findings_reaches_bd_through_a_file_and_no_call_carries_a_finding(self):
+        epic, printed = self.finish_epic_at_the_review()
+
+        moved = self.reviewed(printed, self.MANY)
+
+        calls = fixture.fake_beads_calls(self.repo)
+        updates = [call for call in calls if call[0] == "update"]
+        self.assertEqual([], [argument for call in updates for argument in call if "Long function" in argument])
+        self.assertTrue(any(call[1] == epic and "--metadata" in call for call in updates))
+        self.assertEqual(100, len(self.fix_action_of(moved)["findings"]))
+        self.assertEqual(100, len(json.loads(self.metadata(epic)["review.fixes"])))
+        self.assertEqual(1, len(moved["review"]["filed"]))
+
+    def test_a_restart_after_a_failed_save_prints_the_report_of_the_review_and_no_lane_whose_report_is_still_there(self):
+        epic, printed = self.finish_epic_at_the_review()
+        self.write_lanes(printed, self.MANY)
+        marker = self.make_the_save_fail()
+        self.assertEqual(1, self.report_review(epic).returncode)
+
+        self.assertEqual([], self.lanes_to_run(epic))
+        self.assertEqual([("report-review", epic)],
+                         [(each["action"], each["epic"]) for each in self.next_printed(epic)["actions"]])
+        marker.unlink()
+        done = self.report_review(epic)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(100, len(self.fix_action_of(json.loads(done.stdout))["findings"]))
+        self.assertEqual(1, len(json.loads(done.stdout)["review"]["filed"]))
+
+    def test_a_restart_after_a_failed_save_files_each_large_finding_and_posts_the_review_comment_once(self):
+        epic, printed = self.finish_epic_at_the_review()
+        design = finding("Till mixes pricing with printing", "large", "medium")
+        self.write_lanes(printed, {**self.MANY, "design": [design]})
+        marker = self.make_the_save_fail()
+        self.assertEqual(1, self.report_review(epic).returncode)
+        marker.unlink()
+
+        done = self.report_review(epic)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        filed = json.loads(done.stdout)["review"]["filed"]
+        [spec_task, design_task] = filed
+        self.assertEqual(1, len(self.review_comments(epic)))
+        self.assertEqual(1, len([text for text in self.comments(design_task) if text["text"].startswith("Sighting:")]))
+        self.assertEqual([epic], [link[1] for link in self.links_of(spec_task)])
+        self.assertNotIn("review.filing", self.metadata(epic))
+
+    def test_a_restart_names_a_lane_with_no_report_as_the_only_lane_to_run(self):
+        epic, printed = self.finish_epic_at_the_review()
+        self.write_lanes(printed, {})
+        Path(self.review_actions_of(printed)[2]["report"]).unlink()
+
+        self.assertEqual(["spec"], self.lanes_to_run(epic))
+
+    def test_a_restart_names_a_lane_whose_report_cannot_be_read_as_one_to_run(self):
+        epic, printed = self.finish_epic_at_the_review()
+        self.write_lanes(printed, {})
+        Path(self.review_actions_of(printed)[1]["report"]).write_text("[{", encoding="utf-8")
+
+        self.assertEqual(["standards"], self.lanes_to_run(epic))
+
+    def test_a_review_comment_longer_than_a_command_line_reaches_bd_through_a_file(self):
+        epic, printed = self.finish_epic_at_the_review()
+
+        self.reviewed(printed, self.MANY)
+
+        comments = [call for call in fixture.fake_beads_calls(self.repo) if call[:2] == ["comment", epic]]
+        self.assertEqual([], [call for call in comments if any("Long function" in argument for argument in call)])
+        self.assertTrue(any("--file" in call for call in comments))
+        self.assertIn("Long function 99", self.review_comments(epic)[0])
 
 
 class FixWorkerTests(ReviewCase):

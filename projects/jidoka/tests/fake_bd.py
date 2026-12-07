@@ -18,16 +18,20 @@ read beads:
          [--description <text>] [--deps <id|discovered-from:id>,...] --json
   update <id> [--claim] [--status <status>] [--assignee <name>] [--parent <id>] [--add-label <label>]
          [--description <text>] [--set-metadata <key>=<value>]... [--unset-metadata <key>]...
+         [--metadata @<file>]
   label add|remove <id> <label>
   comment <id> <text>
+  comment <id> --file <path>
   comments <id> --json
   close <id> --reason <text>
   dep add <id> --blocked-by <id>
   gc --skip-decay --force
   prime
-A flag takes its value as --flag=value or as --flag value, as bd's does.
-A --set-metadata key of anything but letters, digits, underscores and dots fails the update and changes nothing,
-as it does in bd 1.2.2.
+--metadata @<file> merges the keys of the JSON object in the file into the bead's metadata, each value as the file
+holds it, where --set-metadata stores a value that reads as a number as a number; a --metadata that does not name a
+file is refused. A flag takes its value as --flag=value or as --flag value, as bd's does.
+A --set-metadata key of anything but letters, digits, underscores and dots fails the update and changes nothing, as it
+does in bd 1.2.2; a key in a --metadata file is held to no rule, as in bd. comment --file posts the file's text as the comment's.
 Any other subcommand, flag or form of list exits 1 naming it on stderr, so
 a script that starts making a new call fails its tests until the fake
 learns it, and test_fake_bd.py checks the fake's answer against real bd's.
@@ -98,6 +102,18 @@ class Refused(Exception):
 
 class CallFailed(Exception):
     """A call that call_here answered with a failure."""
+
+
+class Failed(Exception):
+    """A call that fails as bd's does, with the message bd prints on stderr. The call is still recorded, since bd
+    answers it."""
+
+
+@dataclass
+class MetadataChanges:
+    """The metadata an update sets, each key with its value, and the keys it takes off."""
+    assigned: dict[str, object]
+    removed: list[str]
 
 
 @dataclass
@@ -210,6 +226,27 @@ def typed(value: str) -> object:
     if isinstance(parsed, float) and math.isfinite(parsed):
         return int(parsed) if parsed.is_integer() else parsed
     return value
+
+
+def metadata_in_file(named: str) -> dict:
+    """The JSON object in the file that a --metadata value names as @<path>."""
+    if not named.startswith("@"):
+        raise Refused(f"the fake bd answers bd update --metadata only as @<file>, not {named!r}")
+    try:
+        held = json.loads(Path(named[1:]).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise Refused(f"bd update --metadata cannot read {named[1:]}: {error}") from error
+    if not isinstance(held, dict):
+        raise Refused(f"bd update --metadata takes a JSON object, and {named[1:]} holds another value")
+    return held
+
+
+def text_in_file(named: str) -> str:
+    """The text of the file that a comment's --file names."""
+    try:
+        return Path(named).read_text(encoding="utf-8")
+    except OSError as error:
+        raise Refused(f"bd comment --file cannot read {named}: {error}") from error
 
 
 def plain(bead: dict) -> dict:
@@ -379,15 +416,32 @@ def add_label(bead: dict, label: str) -> None:
         bead["labels"].append(label)
 
 
+def valid_key(key: str) -> str:
+    """The metadata key, or a failure of the call when it holds a character bd refuses."""
+    if not METADATA_KEY.fullmatch(key):
+        raise Failed(f"Error: invalid metadata key {key!r}: use letters, digits, underscores and dots only")
+    return key
+
+
+def metadata_changes(flags: Flags) -> MetadataChanges:
+    """The metadata an update changes, with every pair and every file parsed and checked before the update changes
+    anything. A file's keys go in first and a --set-metadata pair replaces one of them, as it does in bd. bd holds a
+    file's keys to no rule, so only a --set-metadata key is checked."""
+    assigned: dict[str, object] = {}
+    for named in flags.values.get("--metadata", []):
+        assigned.update(metadata_in_file(named))
+    for pair in flags.values.get("--set-metadata", []):
+        key, has_value, value = pair.partition("=")
+        if not has_value or not key:
+            raise Refused(f"bd update --set-metadata takes key=value, not {pair!r}")
+        assigned[valid_key(key)] = typed(value)
+    return MetadataChanges(assigned, flags.values.get("--unset-metadata", []))
+
+
 def update(store: dict, flags: Flags, cwd: Path, environ: Mapping[str, str]) -> bool:
     need_positionals("update", flags, 1)
     bead = bead_in(store, flags.positionals[0])
-    for pair in flags.values.get("--set-metadata", []):
-        key = pair.partition("=")[0]
-        if key and not METADATA_KEY.fullmatch(key):
-            print(f"Error: invalid metadata key {key!r}: use letters, digits, underscores and dots only",
-                  file=sys.stderr)
-            return False
+    changes = metadata_changes(flags)
     if "--claim" in flags.switches:
         claimer = actor(cwd, environ)
         if bead["assignee"] and bead["assignee"] != claimer:
@@ -412,12 +466,8 @@ def update(store: dict, flags: Flags, cwd: Path, environ: Mapping[str, str]) -> 
         bead["description"] = description
     for label in flags.values.get("--add-label", []):
         add_label(bead, label)
-    for pair in flags.values.get("--set-metadata", []):
-        key, has_value, value = pair.partition("=")
-        if not has_value or not key:
-            raise Refused(f"bd update --set-metadata takes key=value, not {pair!r}")
-        bead["metadata"][key] = typed(value)
-    for key in flags.values.get("--unset-metadata", []):
+    bead["metadata"].update(changes.assigned)
+    for key in changes.removed:
         bead["metadata"].pop(key, None)
     return True
 
@@ -436,8 +486,10 @@ def label(store: dict, flags: Flags) -> bool:
 
 
 def comment(store: dict, flags: Flags, cwd: Path, environ: Mapping[str, str]) -> bool:
-    need_positionals("comment", flags, 2)
-    bead_id, text = flags.positionals
+    named = flags.one("--file")
+    need_positionals("comment", flags, 2 if named is None else 1)
+    bead_id = flags.positionals[0]
+    text = flags.positionals[1] if named is None else text_in_file(named)
     bead_in(store, bead_id)
     store["comments"].append({"id": str(len(store["comments"]) + 1), "issue_id": bead_id, "author": actor(cwd, environ),
                               "text": text})
@@ -481,7 +533,11 @@ def answer(argv: list[str], cwd: Path, environ: Mapping[str, str]) -> bool:
     command, args = argv[0], argv[1:]
     path = store_path(cwd)
     store = json.loads(path.read_text(encoding="utf-8"))
-    answered = answer_from(store, path, command, args, cwd, environ)
+    try:
+        answered = answer_from(store, path, command, args, cwd, environ)
+    except Failed as failed:
+        print(failed, file=sys.stderr)
+        answered = False
     record_call(path, argv)
     return answered
 
@@ -510,10 +566,10 @@ def answer_from(store: dict, path: Path, command: str, args: list[str], cwd: Pat
                                               {"--json"})),
         "update": lambda: update(store, parse(command, args, {"--status", "--assignee", "--parent", "--add-label",
                                                               "--description", "--set-metadata",
-                                                              "--unset-metadata"},
+                                                              "--unset-metadata", "--metadata"},
                                               {"--claim"}), cwd, environ),
         "label": lambda: label(store, parse(command, args, set(), set())),
-        "comment": lambda: comment(store, parse(command, args, set(), set()), cwd, environ),
+        "comment": lambda: comment(store, parse(command, args, {"--file"}, set()), cwd, environ),
         "close": lambda: close(store, parse(command, args, {"--reason"}, set())),
         "dep": lambda: dep(store, parse(command, args, {"--blocked-by"}, set())),
     }
