@@ -2417,28 +2417,62 @@ class CapTests(SchedulerCase):
         self.assertEqual([lap.task], [action["task"] for action in printed["actions"]])
         self.assertEqual("build", self.metadata(lap.task)["lap.stage"])
 
-    def test_a_build_reported_past_its_wall_clock_of_60_minutes_ends_cut_off_and_counts_no_try(self):
+    def test_a_build_reported_done_past_its_wall_clock_of_60_minutes_is_taken_as_reported(self):
         lap = self.open_one_lap()
         self.commit_in(lap.worktree, "card.txt", "built\n")
         self.age_stage(lap.task, 61 * 60)
 
-        printed = self.build_done(lap.epic, lap.task)
+        self.build_done(lap.epic, lap.task)
 
-        self.assertEqual([lap.task], [action["task"] for action in printed["actions"]])
-        metadata = self.metadata(lap.task)
-        self.assertEqual(("build", 0), (metadata["lap.stage"], metadata["lap.tries"]))
-        self.assertEqual("in_progress", self.shown(lap.task)["status"])
-        self.assertTrue(any("wall clock of 60 minutes" in text for text in self.texts(lap.task)))
+        self.assertEqual("closed", self.shown(lap.task)["status"])
+        self.assertFalse(any("wall clock" in text for text in self.texts(lap.task)))
 
-    def test_the_rerun_after_a_wall_clock_cutoff_gets_a_fresh_wall_clock(self):
+    def test_a_build_reported_failed_past_its_wall_clock_counts_a_try_and_no_cutoff(self):
         lap = self.open_one_lap()
         self.age_stage(lap.task, 61 * 60)
+
         self.report_printed(lap.epic, lap.task, "failed")
 
-        printed = self.report_printed(lap.epic, lap.task, "failed")
+        metadata = self.metadata(lap.task)
+        self.assertEqual(("build", 1, 0), (metadata["lap.stage"], metadata["lap.tries"],
+                                           metadata.get("lap.cutoffs.build", 0)))
 
-        self.assertEqual(("build", 1), (self.metadata(lap.task)["lap.stage"], self.metadata(lap.task)["lap.tries"]))
+    def test_a_build_reported_cut_off_past_its_wall_clock_of_60_minutes_says_so_and_counts_no_try(self):
+        lap = self.open_one_lap()
+        self.age_stage(lap.task, 61 * 60)
+
+        printed = self.report_printed(lap.epic, lap.task, "cut off")
+
         self.assertEqual([lap.task], [action["task"] for action in printed["actions"]])
+        self.assertEqual(("build", 0), (self.metadata(lap.task)["lap.stage"], self.metadata(lap.task)["lap.tries"]))
+        self.assertTrue(any("wall clock of 60 minutes" in text for text in self.texts(lap.task)))
+
+    def test_a_stage_reported_cut_off_past_the_limit_its_epic_names_says_that_limit(self):
+        lap = self.open_one_lap()
+        self.rules_set(lap.epic, 'wall_clocks={"build": 45}')
+        self.age_stage(lap.task, 46 * 60)
+
+        self.report_printed(lap.epic, lap.task, "cut off")
+
+        self.assertTrue(any("wall clock of 45 minutes" in text for text in self.texts(lap.task)))
+
+    def test_a_stage_reported_cut_off_inside_the_limit_its_epic_names_says_nothing_of_a_wall_clock(self):
+        lap = self.open_one_lap()
+        self.rules_set(lap.epic, 'wall_clocks={"build": 90}')
+        self.age_stage(lap.task, 61 * 60)
+
+        self.report_printed(lap.epic, lap.task, "cut off")
+
+        self.assertFalse(any("wall clock" in text for text in self.texts(lap.task)))
+
+    def test_a_stage_the_epics_wall_clocks_do_not_name_keeps_its_fixed_limit(self):
+        lap = self.open_one_lap()
+        self.rules_set(lap.epic, 'wall_clocks={"app-check": 45}')
+        self.age_stage(lap.task, 61 * 60)
+
+        self.report_printed(lap.epic, lap.task, "cut off")
+
+        self.assertTrue(any("wall clock of 60 minutes" in text for text in self.texts(lap.task)))
 
     def test_a_build_reported_inside_its_wall_clock_is_taken_as_reported(self):
         lap = self.open_one_lap()

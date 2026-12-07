@@ -217,13 +217,13 @@ class TheLedgerPricesEveryWorkerRunTests(LedgerCase):
         self.assertEqual(2, done.returncode)
         self.assertEqual([], self.listed(lap.epic)["rows"])
 
-    def test_a_stage_that_ran_past_its_wall_clock_is_priced_as_cut_off_whatever_the_worker_reported(self):
+    def test_a_stage_that_ran_past_its_wall_clock_is_priced_with_the_outcome_the_worker_reported(self):
         lap = self.open_one_lap()
 
         self.report_at(lap, "failed", 60 * 60 + 1, "--why", "red")
 
         [row] = self.listed(lap.epic)["rows"]
-        self.assertEqual(("cut off", 60 * 60 + 1), (row["outcome"], row["wall_seconds"]))
+        self.assertEqual(("failed", 60 * 60 + 1), (row["outcome"], row["wall_seconds"]))
 
     def test_a_ledger_that_cannot_take_the_row_leaves_the_report_settled_and_says_so_on_stderr(self):
         lap = self.open_one_lap()

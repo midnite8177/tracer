@@ -205,12 +205,13 @@ def words(stage: str) -> str:
 
 
 def wall_clock_seconds(stage: str) -> int:
+    """The fixed wall clock of a stage, which an epic's `wall_clocks` rule overrides."""
     return BUILD_WALL_CLOCK_SECONDS if stage == BUILD else OTHER_WALL_CLOCK_SECONDS
 
 
-def is_past_wall_clock(stage: str, started: int | None, now: int) -> bool:
-    """True when the stage started more than its wall clock ago; a lap that records no start never is."""
-    return started is not None and now - started > wall_clock_seconds(stage)
+def is_past_wall_clock(wall_clock: int, started: int | None, now: int) -> bool:
+    """True when the stage started more than `wall_clock` seconds ago; a lap that records no start never is."""
+    return started is not None and now - started > wall_clock
 
 
 def open_lap(task: dict) -> Lap | None:

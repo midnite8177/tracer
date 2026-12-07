@@ -405,8 +405,7 @@ def wait_for_run(scratch: Path) -> tuple[Stage, str]:
     in. A stage found past its deadline is stopped and recorded cut off, and says `cut off`; otherwise T3 is asked to
     wait for the run, step after step, until it ends, the deadline passes or STEPS_IN_ONE_WAIT steps went by. The
     steps share one call so that the host yields the manager's turn once for the whole wait. The deadline is read
-    again after the wait, so a run that ended or still ran past it ends cut off too, as the scheduler's report of an
-    overdue stage does. Otherwise the stage says `running` or `ended`."""
+    again after the wait, so a run that ended or still ran past it ends cut off too. Otherwise the stage says `running` or `ended`."""
     stage = read_state(scratch)
     if not stage.cut_off and clock.now() > stage.deadline:
         stage = cut_off_at_deadline(scratch, stage, True)

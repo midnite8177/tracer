@@ -91,6 +91,8 @@ EXTRA_COMMANDS = "extra_commands"
 LOCAL_TRIAL = "local_trial"
 TIDY_BATCH_LIMIT = "tidy_batch_limit"
 DEFAULT_TIDY_BATCH_LIMIT = 25
+WALL_CLOCKS = "wall_clocks"
+SECONDS_PER_MINUTE = 60
 
 
 class RulesError(Exception):
@@ -121,7 +123,7 @@ SETTINGS: dict[str, tuple[Callable[[object], bool], str]] = {
     "lap_test_scope": (lambda value: value in settings_reader.TEST_SCOPES,
                        f"one of {', '.join(settings_reader.TEST_SCOPES)}"),
     LAP_LIMIT: (is_positive_whole, "a whole number above zero"),
-    "wall_clocks": (lambda value: is_map_of(value, is_positive_whole),
+    WALL_CLOCKS: (lambda value: is_map_of(value, is_positive_whole),
                     "an object of stage names to whole minutes above zero"),
     "passes": (is_positive_whole, "a whole number above zero"),
     "discovered_bugs_into_epic": (lambda value: isinstance(value, bool), "true or false"),
@@ -170,6 +172,13 @@ class Rules:
         """The most tidy batches one tidy hands out."""
         held = self.settings.get(TIDY_BATCH_LIMIT)
         return held if isinstance(held, int) else DEFAULT_TIDY_BATCH_LIMIT
+
+    def wall_clock_seconds(self, stage: str) -> int:
+        """The stage's wall clock: the minutes the `wall_clocks` setting names for it, or the fixed limit of
+        lap_record.py when the setting does not name the stage."""
+        named = self.settings.get(WALL_CLOCKS)
+        minutes = named.get(stage) if isinstance(named, dict) else None
+        return minutes * SECONDS_PER_MINUTE if is_positive_whole(minutes) else lap_record.wall_clock_seconds(stage)
 
     @property
     def commits_on_main(self) -> str:

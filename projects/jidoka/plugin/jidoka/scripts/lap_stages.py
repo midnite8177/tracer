@@ -24,8 +24,7 @@ The outcomes of a worker's stage, for a task on the simple track, whose lap star
              try.
   failed     the worker failed. `--why` carries the worker's own reason into the try's comment and the park's.
   cut off    the worker ended for a reason outside its work; the lap goes back to the stage, and that is not a try.
-             A stage that runs past its wall clock ends cut off whatever the worker reported. The cutoff that reaches
-             caps.CUTOFF_CAP parks the task.
+             The cutoff that reaches caps.CUTOFF_CAP parks the task.
   send back  a check sent the lap's diff back to the build. It is not a try; the send-back that reaches
              caps.SEND_BACK_CAP, from the checks together, parks the task.
   question   the worker needs a decision. The worker left a question report in the lap's scratch folder, and park.py

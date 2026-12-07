@@ -681,9 +681,11 @@ _Avoid_: Attempt, retry, strike
 A limit on one lap that parks its task and never stops the factory: three
 tries of the build, two tries of the merge worker, two send-backs from the
 checks together, and three cutoffs of one stage, apart from the human's own
-stop. A stage past its
-wall clock, 60 minutes for the build and 30 for any other stage, ends cut
-off.
+stop. A stage has a wall
+clock, 60 minutes for the build and 30 for any other stage, unless the
+epic's `wall_clocks` rule names another. A stage past it ends cut off when
+its worker reports it cut off; a worker's complete report that comes after
+the wall clock is taken as the stage's outcome.
 _Avoid_: Budget (that is dollars), limit, quota, timeout
 
 **Brake**:

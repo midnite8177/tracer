@@ -10,8 +10,9 @@ without counting one.
 
 `count_against_cap` is the one count of a try, a cutoff, a send-back or a run against its cap.
 
-A stage that runs past its wall clock ends cut off. lap_record.py holds the
-wall clocks, the record of when a stage started and the check against them.
+A stage that runs past its wall clock ends cut off only when its worker reports it so. lap_record.py holds the
+fixed wall clocks, the record of when a stage started and the check against a wall clock; an epic's `wall_clocks`
+rule, which rules.py reads, replaces the fixed one for the stages it names.
 
 The brake is the epic's record of laps that parked in a row at one stage with
 no merge between. The epic's metadata holds `brake.stage` and `brake.laps`.

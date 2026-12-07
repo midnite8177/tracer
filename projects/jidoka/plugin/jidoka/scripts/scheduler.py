@@ -49,8 +49,9 @@ then does what `next` does, so its actions start with the lap that went back to 
 merge needs --app and --filter, and no other outcome takes them; --why goes only with `failed` and --cause only with
 `cut off`; `pass` and `cannot judge` belong to the Spec check, which never ends `done`. `no change` belongs to the
 build: its task needs no change, and the scheduler closes it with the reason the worker left, as lap_stages.py says. A
-stage that runs past its wall clock, as caps.py says, ends cut off whatever the worker reported. A task with no open
-lap at a worker stage takes no outcome.
+stage that runs past its wall clock, as caps.py says, is taken as the worker reported it; a `cut off` report past the
+wall clock says so in its comment. The wall clock is the epic's `wall_clocks` rule for the stage, else the fixed one.
+A task with no open lap at a worker stage takes no outcome.
 
 `report <epic> <task> "cut off" --cause <cause>` takes a worker that a usage limit, an outage, a billing error or an
 auth failure cut off (`usage-limit`, `outage`, `billing` or `auth`) and pauses the epic, as pause.py describes: the
@@ -140,8 +141,10 @@ Each call prints one JSON object:
              room of another running epic, and watch.py then ends when that room frees.
   actions    the lap a report sent back to a worker or on to the next one,
              then the laps this call opened, then the pass stage's actions
-             (test-cleanup, tidy, fix or the review lanes, all sharing the
-             one slot the pass holds), then the
+             (test-cleanup, tidy, fix or the review lanes that need a
+             worker, or the `report-review` action when every lane's
+             report is in place, all sharing the one slot the pass holds),
+             then the
              holdouts run when the epic waits on one, each lap with action ("research",
              "build", "app-check", "spec-check" or "merge"), task, title,
              area, lap (its number), slot, branch, worktree, scratch, track
@@ -774,19 +777,14 @@ def report(bead: str, task_id: str, said: WorkerReport, worker: ledger.Worker, h
     ending = ending_for(outcome, lap.stage)
     refuse_arguments(ending, said)
     now = clock.now()
-    is_overdue = outcome != CUT_OFF and lap_record.is_past_wall_clock(lap.stage, lap.started, now)
-    ledger.record_run_or_say(home, main_tree, epic.id, ledger.Where.of_lap(lap, now), worker,
-                             CUT_OFF if is_overdue else outcome, now)
+    ledger.record_run_or_say(home, main_tree, epic.id, ledger.Where.of_lap(lap, now), worker, outcome, now)
     if cause is not None:
         pause_on_trouble(lap, epic, cause, main_tree)
         return next_moves(bead, home, main_tree, [], False)
     end_pause_after_a_retry_that_worked(epic, main_tree)
-    if is_overdue:
-        past = f"ran past its wall clock of {lap_record.wall_clock_seconds(lap.stage) // SECONDS_PER_MINUTE} minutes"
-        print(f"scheduler: the {lap.stage} of {task_id} {past}, so it ends cut off whatever the worker reported",
-              file=sys.stderr)
-        ending = ENDINGS[(CUT_OFF, ANY_STAGE)]
-        cutoff_why = f"the {lap.stage} {past}"
+    wall_clock = rules.of_epic(epic.shown).wall_clock_seconds(lap.stage)
+    if lap_record.is_past_wall_clock(wall_clock, lap.started, now):
+        cutoff_why = f"the {lap.stage} ran past its wall clock of {wall_clock // SECONDS_PER_MINUTE} minutes"
     else:
         cutoff_why = f"the {lap.stage} worker ended for a reason outside its work"
     failed_why = said.why or f"the {lap.stage} worker reported that the {lap.stage} failed"
