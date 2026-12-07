@@ -111,6 +111,23 @@ class FallbackTests(RouteCase):
         self.assertIn("build", comment["text"])
         self.assertIn("codex", comment["text"])
 
+    def test_a_stage_with_a_hyphen_in_its_name_records_its_fallback_under_a_key_bd_accepts(self):
+        task = self.new_task()
+
+        printed = self.fall_back(task, "app-check", "second", "1")
+
+        self.assertTrue(printed["rerun"])
+        self.assertEqual("1", str(self.shown(task)["metadata"]["route.native.app_check"]))
+
+    def test_a_stage_with_a_hyphen_in_its_name_reruns_on_native_only_once_in_a_run(self):
+        task = self.new_task()
+        self.fall_back(task, "spec-check", "second", "1")
+
+        printed = self.fall_back(task, "spec-check", "second", "1")
+
+        self.assertFalse(printed["rerun"])
+        self.assertIn("spec-check stage already fell back", printed["why"])
+
     def test_a_stage_reruns_on_native_only_once_in_a_run(self):
         task = self.new_task()
         self.fall_back(task, "build", "second", "1")
