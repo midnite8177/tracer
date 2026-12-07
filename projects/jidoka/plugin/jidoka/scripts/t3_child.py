@@ -210,10 +210,3 @@ def reply_of_run(state: Started, seconds: int, main_tree: Path, main_must_hold: 
         if seconds > state.wall_seconds:
             raise past_the_wall_clock(state, f" and left no complete reply: {error}") from error
         raise
-
-
-def check_child_run(state: Started, seconds: int, main_tree: Path, main_must_hold: str) -> str:
-    """The child's reply for a script that counts every run past the wall clock as cut off, whatever it left."""
-    if seconds > state.wall_seconds:
-        raise past_the_wall_clock(state, "")
-    return reply_of_run(state, seconds, main_tree, main_must_hold, lambda text: text, ())

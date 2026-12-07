@@ -11,8 +11,9 @@ The manager starts the child with T3's own tools, so this script runs on either 
       T3's auto-accept-edits mode, so a shell command asks for an approval that no one gives; the call is a `wait`
       with the stage's wall clock as its timeout, and T3 ends a wait as soon as the child asks for an approval); `reply`,
       the path where the manager saves the child's last reply, verbatim, before `finish`; and `wall_seconds` and
-      `deadline`, the stage's wall clock and the time in epoch seconds after which the manager cancels the child. It
-      refuses when the local tier's route is not a t3 OpenCode route or lacks a provider, a model or an effort.
+      `deadline`, the stage's wall clock and the time in epoch seconds after which the manager cancels a child that
+      has not ended. It refuses when the local tier's route is not a t3 OpenCode route or lacks a provider, a model
+      or an effort.
   t3_tidy.py finish --scratch <batch scratch> [--thread <childThreadId>] [--asked-for-approval]
       `--thread` is the `childThreadId` that `delegate_task` and `task_status` carry for the child, which the manager
       keeps with the `taskId`. `finish` reads the route and the reply path from what `start` recorded, so a change of the
@@ -27,11 +28,13 @@ The manager starts the child with T3's own tools, so this script runs on either 
       after the manager cancelled the child. The batch then fails for that reason, whatever the reply file holds.
 
 The child edits the files of the tidy's worktree and nothing is committed here: the tidy's settle commits what every
-batch left. Any failure exits 1: a child that asked for an approval, a run past the stage's wall clock, a missing or
-empty reply, a reply that does not end `{"outcome": "done"}`, a main checkout that differs from what `start` saw, a
-`start` that never ran, and a route the settings cannot give. A failed run leaves its batch's files as the head holds
-them, so the rerun starts from the same files. Its row is `cut off` for a run past the wall clock and `failed` for any
-other failure. T3's auto-accept-edits mode holds a shell command for an approval, which the lap mod that ADR 0005 relies
+batch left. Any failure exits 1: a child that asked for an approval, a run past the stage's wall clock with no complete reply, a
+missing or empty reply, a reply that does not end `{"outcome": "done"}`, a main checkout that differs from what
+`start` saw, a `start` that never ran, and a route the settings cannot give. A reply that ends with an outcome is
+complete, so a child that ended `{"outcome": "done"}` past the wall clock keeps its batch's edits; the wall clock
+fails only a run that left no complete reply. A failed run leaves its batch's files as the head holds them, so the
+rerun starts from the same files. Its row is `cut off` for a run past the wall clock with no complete reply and
+`failed` for any other failure. T3's auto-accept-edits mode holds a shell command for an approval, which the lap mod that ADR 0005 relies
 on cannot answer for a T3 child; ending the batch at the request keeps the approval from holding the batch's slot until
 the wall clock runs out. The script retries nothing. The failed run is a failed route, which
 the manager passes to `route.py fallback`, with the batch as part of the mark so that each batch falls back once.
@@ -60,8 +63,8 @@ import texts
 import tidy
 from commands import COMMAND_TIMEOUT_SECONDS, CommandError, run
 from lap_outcomes import CUT_OFF, DONE, FAILED
-from t3_child import (CHILD, ChildError, ChildStart, Started, WallClockExceeded, check_child_run,
-                      record_child_runs, record_start, started_state)
+from t3_child import (CHILD, ChildError, ChildStart, Started, WallClockExceeded, record_child_runs, record_start,
+                      reply_of_run, started_state)
 
 T3 = routes.T3_HARNESS
 TIER = "local"
@@ -261,8 +264,8 @@ def finish(scratch: Path, home: Path, main_tree: Path, thread: str | None, asked
     try:
         if asked_for_approval:
             raise TidyChildError(f"{CHILD} asked for an approval")
-        text = check_child_run(state, seconds, main_tree, "the tidy changes the tidy worktree alone")
-        ended = ending_of(text)
+        ended = reply_of_run(state, seconds, main_tree, "the tidy changes the tidy worktree alone", ending_of,
+                             (TidyChildError,))
         if ended["outcome"] != DONE:
             raise TidyChildError(f"{CHILD} ended {ended['outcome']}: {ended.get('why') or 'no reason given'}")
         outcome = DONE

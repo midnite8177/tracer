@@ -226,6 +226,21 @@ class AFinishedBatchLeavesItsEditsForTheTidysSettleTests(T3TidyCase):
         [row] = self.tidy_rows_of(epic)
         self.assertEqual(("qwen3-coder-next", "medium"), (row["model"], row["effort"]))
 
+    def test_a_batch_that_ended_done_past_the_stages_wall_clock_keeps_its_edits(self):
+        epic, _, printed = self.finish_epic_whose_task_built_a_commented_file()
+        action = self.tidy_action_of(printed)
+        started = self.started(action, "--wall-seconds", "60")
+        self.tidy_by_hand(action, test_tidy.CLEAN)
+
+        done = self.finish_batch(action, started, DONE_REPLY)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(test_tidy.CLEAN, (Path(action["worktree"]) / test_tidy.BUILT_FILE).read_text(
+            encoding="utf-8"))
+        self.assertEqual({"outcome": "done"}, self.result_of(action))
+        [row] = self.tidy_rows_of(epic)
+        self.assertEqual(("done", 95), (row["outcome"], row["wall_seconds"]))
+
     def test_a_reply_that_ends_in_a_fenced_outcome_is_accepted(self):
         _, _, printed = self.finish_epic_whose_task_built_a_commented_file()
         action = self.tidy_action_of(printed)
@@ -322,11 +337,22 @@ class AFailedChildRunExitsOneRestoresItsFilesAndWritesAFailedRowTests(T3TidyCase
 
         self.assert_failed(epic, action, done, "asked for an approval")
 
-    def test_a_run_past_the_stages_wall_clock_is_cut_off_even_with_a_good_reply(self):
-        epic, action, done = self.failing_run(DONE_REPLY, ("--wall-seconds", "60"), ())
+    def test_a_run_past_the_stages_wall_clock_with_no_reply_is_cut_off(self):
+        epic, action, done = self.failing_run(None, ("--wall-seconds", "60"), ())
 
         self.assert_failed(epic, action, done, "wall clock of 60 seconds", "cut off")
         self.assertEqual({"outcome": "cut off"}, self.result_of(action))
+
+    def test_a_run_past_the_stages_wall_clock_with_a_reply_that_names_no_outcome_is_cut_off(self):
+        epic, action, done = self.failing_run("I changed the file.", ("--wall-seconds", "60"), ())
+
+        self.assert_failed(epic, action, done, "wall clock of 60 seconds", "cut off")
+
+    def test_a_run_past_the_stages_wall_clock_with_a_reply_that_ended_failed_is_failed(self):
+        epic, action, done = self.failing_run("{\"outcome\": \"failed\", \"why\": \"lost the file\"}",
+                                              ("--wall-seconds", "60"), ())
+
+        self.assert_failed(epic, action, done, "lost the file")
 
     def test_a_main_checkout_that_changed_while_the_child_ran_fails_the_batch_even_with_a_good_reply(self):
         epic, _, printed = self.finish_epic_whose_task_built_a_commented_file()

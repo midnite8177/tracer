@@ -693,14 +693,18 @@ the printed route, native Sonnet, with the prompt of a native batch.
       returns before the printed `deadline`, which is in epoch seconds, with
       the child not ended, the child asked: call `task_cancel` with the
       `taskId`, save no reply, and run step 4 with `--asked-for-approval`.
-      When the child is not ended and the time has passed the `deadline`,
-      call `task_cancel` with the `taskId` and go on to step 4 with no reply.
       Otherwise read `task_status` until the `workState` is
-      `result_available`.
+      `result_available` or the time passes the `deadline`. Past the
+      deadline, read `task_status` once more. When the `workState` is
+      `result_available`, the child ended with a reply, so go on to step 3
+      and use it. When the child is still working, or ended with no reply,
+      call `task_cancel` with the `taskId` when it still works, and go on to
+      step 4 with no reply.
    3. Save the child's last reply, verbatim, with the Write tool to the
-      printed `reply` path. That file and the action file are the only
-      files the manager writes. When the child failed, asked for an
-      approval, was cancelled or left no reply, save nothing there.
+      printed `reply` path, however late the child ended. That file and the
+      action file are the only files the manager writes. When the child
+      failed, asked for an approval, was cancelled or left no reply, save
+      nothing there.
    4. Run `t3_tidy.py finish --scratch <scratch> --thread <childThreadId>
       --jidoka-home ...`, with `--asked-for-approval` when step 2 cancelled the
       child for asking. Leave out `--thread` only when T3 gave no
@@ -708,11 +712,11 @@ the printed route, native Sonnet, with the prompt of a native batch.
       records the batch's ledger row with harness t3, the route's model and
       effort, the wall time and the outcome, with the tokens of the child's
       thread, read from T3's state db; a run past the
-      deadline is `cut off`, any other failure, a child that asked for an
-      approval included, `failed`. It exits 0 when
-      the child ended `{"outcome": "done"}`. Any other exit is the route
-      failing, a run past the deadline and a main checkout that changed
-      while the child ran included. The script has put the batch's files
+      deadline with no complete reply is `cut off`, any other failure, a child
+      that asked for an approval included, `failed`. It exits 0 when
+      the child ended `{"outcome": "done"}`, even past the deadline. Any other exit is the route
+      failing, a run past the deadline with no complete reply and a main
+      checkout that changed while the child ran included. The script has put the batch's files
       back as they were: run `route.py fallback` for it as the routes paragraph
       says, and start the batch again once on the printed route. Under Claude
       Code that is an agent. On an Antigravity host the printed route is a T3
