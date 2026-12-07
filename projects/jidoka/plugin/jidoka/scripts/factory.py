@@ -11,8 +11,9 @@ before jidoka's install loaded the version it found then, so the fix is a new se
 
 The host's config dir is $CLAUDE_CONFIG_DIR, else ~/.claude. There,
 `claude plugin list --json` must list a plugin whose id starts with
-`jidoka@` as enabled. The check runs claude in the caller's environment,
-so claude reads the same config dir the message names.
+`jidoka@` as enabled, and the newest enabled version must not be newer than the plugin the session loaded
+(.claude-plugin/plugin.json), or the session still runs an older release than the one installed. The check runs
+claude in the caller's environment, so claude reads the same config dir the message names.
 
 An Antigravity host, which routes.host_of_environment decides, has no lap mod and no claude. There the profile guard
 holds the lap workers' tool calls (ADR 0012), so the check is four: $T3_ACP_MCP_NODE must name the program that
@@ -76,6 +77,7 @@ JIDOKA_ID_PREFIX = "jidoka@"
 DEFAULT_CONFIG_FOLDER = ".claude"
 PLUGIN_NAME = "jidoka"
 HOOKS_FILE = "hooks.json"
+MANIFEST = Path(".claude-plugin") / "plugin.json"
 STAGE_ERRORS = (t3_stage.StageError, t3_worker.T3Error, CommandError, routes.RouteError, lap_record.NotALapWorktree,
                 rules.RulesError, settings_reader.SettingsError, pass_support.PassError, OSError)
 
@@ -114,29 +116,71 @@ def config_dir() -> Path:
     return Path(named) if named else Path.home() / DEFAULT_CONFIG_FOLDER
 
 
-def enabled_problem(folder: Path) -> str | None:
-    """Why claude does not show jidoka enabled in the config dir, or None when it does."""
+def version_parts(version: str) -> tuple[int, ...] | None:
+    """The dotted numbers of a version such as 0.1.77, or None when it is not made of dotted numbers."""
+    try:
+        return tuple(int(part) for part in version.split("."))
+    except ValueError:
+        return None
+
+
+def session_version(root: Path) -> str | None:
+    """The version that the plugin at root declares in its manifest, or None when the manifest says none."""
+    try:
+        manifest = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    version = manifest.get("version") if isinstance(manifest, dict) else None
+    return version if isinstance(version, str) else None
+
+
+def stale_problem(root: Path, installed_versions: list[str]) -> str | None:
+    """The refusal for a session whose plugin at root is older than the newest installed version, or None when it is
+    not. A host session loads its plugin at startup, so a release installed since runs only in a new session."""
+    running = session_version(root)
+    running_parts = version_parts(running) if running else None
+    installed = {parts: version for version in installed_versions if (parts := version_parts(version)) is not None}
+    if running is None or running_parts is None or not installed or max(installed) <= running_parts:
+        return None
+    return (f"this session runs jidoka {running}, and jidoka {installed[max(installed)]} is installed, so a fix in "
+            f"the newer release would not take effect. Start a new session, which loads the installed jidoka, and "
+            f"run {routes.slash_command('factory')} again")
+
+
+def jidoka_entries(folder: Path) -> tuple[list[dict], str | None]:
+    """The jidoka entries that `claude plugin list --json` gives for the config dir, or the problem that stopped the
+    read."""
     claude = shutil.which("claude")
     if claude is None:
-        return (f"claude is not on the PATH, so the check cannot tell whether {folder} has jidoka enabled. Put "
-                f"claude on the PATH and run {routes.slash_command('factory')} again")
+        return [], (f"claude is not on the PATH, so the check cannot tell whether {folder} has jidoka enabled. Put "
+                    f"claude on the PATH and run {routes.slash_command('factory')} again")
     try:
         listed = capture([claude, "plugin", "list", "--json"], Path.cwd(), None)
     except CommandError as error:
-        return f"claude plugin list --json failed under {folder}: {error}"
+        return [], f"claude plugin list --json failed under {folder}: {error}"
     if listed.returncode != 0:
-        return f"claude plugin list --json failed under {folder}: {listed.stderr.strip() or listed.stdout.strip()}"
+        return [], (f"claude plugin list --json failed under {folder}: "
+                    f"{listed.stderr.strip() or listed.stdout.strip()}")
     try:
         plugins = json.loads(listed.stdout)
     except ValueError:
         plugins = None
     if not isinstance(plugins, list):
-        return f"claude plugin list --json printed no list of plugins under {folder}"
-    jidoka = [plugin for plugin in plugins
-              if isinstance(plugin, dict) and str(plugin.get("id") or "").startswith(JIDOKA_ID_PREFIX)]
+        return [], f"claude plugin list --json printed no list of plugins under {folder}"
+    return [plugin for plugin in plugins
+            if isinstance(plugin, dict) and str(plugin.get("id") or "").startswith(JIDOKA_ID_PREFIX)], None
+
+
+def enabled_versions(jidoka: list[dict]) -> list[str]:
+    """The versions of the entries that are enabled."""
+    return [str(plugin.get("version") or "") for plugin in jidoka if plugin.get("enabled") is True]
+
+
+def enabled_problem(jidoka: list[dict], folder: Path) -> str | None:
+    """The refusal for a config dir whose jidoka entries show none enabled, or None when one is."""
     if any(plugin.get("enabled") is True for plugin in jidoka):
         return None
-    why = "jidoka is installed there but disabled" if jidoka else "claude lists no jidoka plugin there"
+    why ="jidoka is installed there but disabled" if jidoka else "claude lists no jidoka plugin there"
     return (f"{folder} does not have jidoka enabled, because {why}. Run install.py --config-dir {folder} from "
             f"your jidoka checkout, then start a new session and run {routes.slash_command('factory')} again")
 
@@ -207,7 +251,10 @@ def check_antigravity() -> int:
 
 def check_claude_code() -> int:
     folder = config_dir()
-    problems = [problem for problem in (lap_mod_problem(PLUGIN_ROOT), enabled_problem(folder)) if problem]
+    jidoka, read_problem = jidoka_entries(folder)
+    plugin_problem = (read_problem or enabled_problem(jidoka, folder)
+                      or stale_problem(PLUGIN_ROOT, enabled_versions(jidoka)))
+    problems = [problem for problem in (lap_mod_problem(PLUGIN_ROOT), plugin_problem) if problem]
     if problems:
         print("factory: the factory does not start:\n" + "\n".join(f"  {problem}" for problem in problems),
               file=sys.stderr)

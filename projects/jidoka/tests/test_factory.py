@@ -66,6 +66,12 @@ class FactoryCheckCase(unittest.TestCase):
         settings["modules"] = modules
         hooks.write_text(json.dumps(settings), encoding="utf-8")
 
+    def session_runs_version(self, version: str) -> None:
+        manifest = self.plugin / ".claude-plugin" / "plugin.json"
+        held = json.loads(manifest.read_text(encoding="utf-8"))
+        held["version"] = version
+        manifest.write_text(json.dumps(held), encoding="utf-8")
+
     def check(self, config_dir: Path | None) -> subprocess.CompletedProcess:
         env = {"PATH": f"{self.bin}{os.pathsep}{SYSTEM_PATH}", "HOME": str(self.home),
                "USERPROFILE": str(self.home), "JIDOKA_HOME": str(self.jidoka_home), **fixture.system_variables(os.environ, fixture.WINDOWS)}
@@ -86,6 +92,35 @@ class FactoryCheckPassesTests(FactoryCheckCase):
         self.assertEqual("", done.stderr)
         self.assertEqual(f"factory: the lap mod is loaded from {self.plugin}, and {self.config_dir} has jidoka "
                          "enabled\n", done.stdout)
+
+
+class FactoryCheckStalePluginTests(FactoryCheckCase):
+    def test_refuses_a_session_whose_plugin_is_older_than_the_installed_one_and_names_both_versions(self):
+        self.claude_lists([{**JIDOKA_ENABLED, "version": "0.1.10"}])
+        self.session_runs_version("0.1.9")
+
+        done = self.check(self.config_dir)
+
+        self.assertEqual(1, done.returncode)
+        self.assertEqual("", done.stdout)
+        self.assertIn("this session runs jidoka 0.1.9, and jidoka 0.1.10 is installed", done.stderr)
+        self.assertIn("Start a new session", done.stderr)
+
+    def test_passes_a_session_whose_plugin_is_the_installed_version(self):
+        self.claude_lists([{**JIDOKA_ENABLED, "version": "0.1.10"}])
+        self.session_runs_version("0.1.10")
+
+        done = self.check(self.config_dir)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+
+    def test_passes_a_session_whose_plugin_is_newer_than_the_installed_one(self):
+        self.claude_lists([{**JIDOKA_ENABLED, "version": "0.1.10"}])
+        self.session_runs_version("0.1.11")
+
+        done = self.check(self.config_dir)
+
+        self.assertEqual(0, done.returncode, done.stderr)
 
 
 class FactoryCheckLapModTests(FactoryCheckCase):
