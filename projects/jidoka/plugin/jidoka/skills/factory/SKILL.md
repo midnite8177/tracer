@@ -877,12 +877,15 @@ the printed route, native Sonnet, with the prompt of a native batch.
       never its working folder. Keep the `taskId` and the `childThreadId` of
       the result, which `task_status` carries too, and read `task_status`
       until the `workState` is `result_available` or the time passes the
-      printed `deadline`, which is in epoch seconds. Past the deadline, call
-      `task_cancel` with the `taskId` and go on to step 4 with no reply.
+      printed `deadline`, which is in epoch seconds. Past the deadline, read
+      `task_status` once more. When the `workState` is `result_available`, the
+      child ended with a reply, so go on to step 3 and use it. When the child
+      is still working, or ended with no reply, call `task_cancel` with the
+      `taskId` when it still works, and go on to step 4 with no reply.
    3. Save the child's last reply, verbatim, with the Write tool to the
-      printed `reply` path. That file is the one file the manager writes.
-      When the child failed, was cancelled or left no reply, save nothing
-      there.
+      printed `reply` path, however late the child ended. That file is the one
+      file the manager writes. When the child failed, was cancelled or left
+      no reply, save nothing there.
    4. Run `t3_lane.py finish --report <report> --thread <childThreadId>
       --jidoka-home ...`; leave out `--thread` only when T3 gave no
       `childThreadId`, and the row then has no tokens. The script
@@ -891,9 +894,11 @@ the printed route, native Sonnet, with the prompt of a native batch.
       lane's ledger row with harness t3, the route's model and effort, the
       wall time and the outcome, with the tokens of the child's thread, read
       from T3's state db. It exits 0 when the report
-      is written. Any other exit is the route failing, a run past the
-      deadline and a main checkout that changed while the child ran
-      included: run `route.py fallback` for it as above, and start the `spec`
+      is written, and a reply that holds a usable list of findings is
+      written even when the child ended past the deadline. Any other exit is
+      the route failing, a run past the deadline with no complete reply and a
+      main checkout that changed while the child ran included: run `route.py
+      fallback` for it as above, and start the `spec`
       lane as an agent on the printed route, or as a thread on an Antigravity
       host, as the paragraph above says.
 

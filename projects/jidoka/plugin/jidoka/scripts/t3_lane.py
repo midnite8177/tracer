@@ -26,8 +26,10 @@ The manager starts the child with T3's own tools, so this script runs on either 
 
 T3 starts the child in the main checkout or in a checkout of its own, and the lane only reads, so `finish` fails the
 run when the main checkout differs from what `start` saw. Any failure exits 1 and leaves no report: a run past the
-stage's wall clock, a missing or empty reply, a reply that holds no usable list of findings, a main checkout that
-changed, a `start` that never ran, and a route the settings cannot give. The script retries nothing. The failed run is
+stage's wall clock with no complete reply, a missing or empty reply, a reply that holds no usable list of findings,
+a main checkout that changed, a `start` that never ran, and a route the settings cannot give. A reply that holds a
+usable list of findings is complete, so a child that ended past the wall clock with one has its report written and
+used; the wall clock fails only a run that left no complete reply. The script retries nothing. The failed run is
 a failed route, which the manager passes to `route.py fallback`.
 
 The home is --jidoka-home, else $JIDOKA_HOME, else ~/.jidoka.
@@ -52,8 +54,8 @@ import settings_reader
 from commands import COMMAND_TIMEOUT_SECONDS, CommandError, read_bead
 from lane_report import LANE_TIER, REVIEW_STAGE, Lane, LaneError, prompt_of, wall_seconds_of, write_report
 from lap_outcomes import DONE, FAILED
-from t3_child import (CHILD, ChildError, ChildStart, NoOwnFields, check_child_run, record_child_runs, record_start,
-                      started_state)
+from t3_child import (CHILD, ChildError, ChildStart, NoOwnFields, Started, record_child_runs, record_start,
+                      reply_of_run, started_state)
 
 T3 = routes.T3_HARNESS
 STATE_NAME = "t3-spec-start.json"
@@ -95,6 +97,14 @@ def start(lane: Lane, wall_seconds: int | None, home: Path, main_tree: Path) -> 
     return record_start(child, main_tree, NoOwnFields(), delegate_task_of(prompt, route))
 
 
+def report_of_run(report: Path, state: Started, seconds: int, main_tree: Path) -> int:
+    """Writes the report from the child's reply and returns the number of findings. A reply that holds a usable list
+    is complete, so it is used however late the run ended; the wall clock fails a run that left no reply or one that
+    holds no usable list. A changed main checkout fails the run whatever the time."""
+    return reply_of_run(state, seconds, main_tree, "the lane only reads",
+                        lambda reply: write_report(report, reply, CHILD), (LaneError,))
+
+
 def finish(report: Path, home: Path, main_tree: Path, thread: str | None) -> int:
     """Writes the report from the reply and records the row. Returns the number of findings; raises LaneError for a
     failed run."""
@@ -106,8 +116,7 @@ def finish(report: Path, home: Path, main_tree: Path, thread: str | None) -> int
     outcome = FAILED
     report.unlink(missing_ok=True)
     try:
-        text = check_child_run(state, seconds, main_tree, "the lane only reads")
-        found = write_report(report, text, CHILD)
+        found = report_of_run(report, state, seconds, main_tree)
         outcome = DONE
         return found
     except (CommandError, ChildError) as error:

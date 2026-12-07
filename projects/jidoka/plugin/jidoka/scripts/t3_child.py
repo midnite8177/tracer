@@ -1,5 +1,5 @@
 """What the scripts that run a worker as a T3 child task share: the record `start` leaves, the reading of it back in
-`finish`, and the checks every child's run must pass.
+`finish`, and the reading of a child's reply under its wall clock.
 
 A T3 child runs in the main checkout or in a checkout of its own, outside the lap's worktree, so a script that starts
 one records a fingerprint of the main checkout and a wall clock beside the route and the reply path. Each script keeps
@@ -30,6 +30,10 @@ class ChildError(Exception):
 
 class WallClockExceeded(ChildError):
     """The child ran past the stage's wall clock."""
+
+
+class NoReply(ChildError):
+    """The child left no reply, or a blank one."""
 
 
 def fingerprint(main_tree: Path) -> str:
@@ -68,6 +72,7 @@ class OwnFields(Protocol):
 
 
 Own = TypeVar("Own", bound=OwnFields)
+Reply = TypeVar("Reply")
 
 
 @dataclass(frozen=True)
@@ -182,14 +187,33 @@ def record_child_runs(home: Path, main_tree: Path, state: Started, thread: str |
                                  outcome, clock.now())
 
 
-def check_child_run(state: Started, seconds: int, main_tree: Path, main_must_hold: str) -> str:
-    """The child's reply, when the run kept the wall clock, left the main checkout as `start` saw it and left a reply
-    that is not blank. `main_must_hold` says why the main checkout must not change, to finish the error."""
-    if seconds > state.wall_seconds:
-        raise WallClockExceeded(f"{CHILD} ran past the wall clock of {state.wall_seconds} seconds")
+def past_the_wall_clock(state: Started, left: str) -> WallClockExceeded:
+    """The error for a run that went past the wall clock, ending in what it left."""
+    return WallClockExceeded(f"{CHILD} ran past the wall clock of {state.wall_seconds} seconds{left}")
+
+
+def reply_of_run(state: Started, seconds: int, main_tree: Path, main_must_hold: str, read: Callable[[str], Reply],
+                 incomplete: tuple[type[Exception], ...]) -> Reply:
+    """What `read` makes of the child's reply, when the run left the main checkout as `start` saw it. A reply is
+    complete when it is not blank and `read` takes it; `read` raises one of the `incomplete` types for a reply it
+    refuses. A complete reply is used however late the run ended, and the wall clock fails only a run that left no
+    complete reply, with WallClockExceeded. A changed main checkout fails the run whatever the time, and
+    `main_must_hold` says why it must not change, to finish the error."""
     if fingerprint(main_tree) != state.fingerprint:
         raise ChildError(f"the main checkout {main_tree} changed while the child ran, and {main_must_hold}")
-    text = state.reply.read_text(encoding="utf-8", errors="replace") if state.reply.is_file() else ""
-    if not text.strip():
-        raise ChildError(f"{CHILD} left no reply at {state.reply}")
-    return text
+    try:
+        text = state.reply.read_text(encoding="utf-8", errors="replace") if state.reply.is_file() else ""
+        if not text.strip():
+            raise NoReply(f"{CHILD} left no reply at {state.reply}")
+        return read(text)
+    except (NoReply, *incomplete) as error:
+        if seconds > state.wall_seconds:
+            raise past_the_wall_clock(state, f" and left no complete reply: {error}") from error
+        raise
+
+
+def check_child_run(state: Started, seconds: int, main_tree: Path, main_must_hold: str) -> str:
+    """The child's reply for a script that counts every run past the wall clock as cut off, whatever it left."""
+    if seconds > state.wall_seconds:
+        raise past_the_wall_clock(state, "")
+    return reply_of_run(state, seconds, main_tree, main_must_hold, lambda text: text, ())

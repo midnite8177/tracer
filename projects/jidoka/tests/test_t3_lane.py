@@ -205,6 +205,23 @@ class TheReportIsWrittenFromTheChildsLastReplyTests(T3LaneCase):
         [fixed] = json.loads(settled.stdout)["review"]["fixes"]
         self.assertEqual(("spec", "Missing tax"), (fixed["lane"], fixed["title"]))
 
+    def test_a_complete_reply_that_ended_past_the_wall_clock_is_used_and_the_review_settles_without_a_rerun(self):
+        epic, printed = self.finish_epic_at_the_review()
+        self.other_lanes_found_nothing(printed)
+        action = self.spec_action_of(printed)
+        started = self.started(epic, action, "--wall-seconds", "60")
+        reply = f"```json\n{json.dumps([spec_finding('Missing tax')])}\n```\n"
+
+        done = self.finish_lane(action, started, reply)
+        settled = self.report_review(epic)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(0, settled.returncode, settled.stderr)
+        [fixed] = json.loads(settled.stdout)["review"]["fixes"]
+        self.assertEqual(("spec", "Missing tax"), (fixed["lane"], fixed["title"]))
+        [row] = self.rows_of(epic)
+        self.assertEqual(("done", 95), (row["outcome"], row["wall_seconds"]))
+
     def test_the_run_writes_one_ledger_row_with_harness_t3_the_wall_time_and_no_tokens(self):
         epic, printed = self.finish_epic_at_the_review()
         action = self.spec_action_of(printed)
@@ -383,14 +400,35 @@ class AFailedChildRunExitsOneAndLeavesNoReportTests(T3LaneCase):
 
         self.assert_failed_without_a_report(epic, action, done, "changed while the child ran")
 
-    def test_a_run_past_the_stages_wall_clock_fails_the_lane_even_with_a_good_reply(self):
+    def test_a_run_past_the_stages_wall_clock_with_no_reply_fails_the_lane(self):
         epic, printed = self.finish_epic_at_the_review()
         action = self.spec_action_of(printed)
         started = self.started(epic, action, "--wall-seconds", "60")
 
-        done = self.finish_lane(action, started, "[]")
+        done = self.finish_lane(action, started, None)
 
         self.assert_failed_without_a_report(epic, action, done, "wall clock of 60 seconds")
+
+    def test_a_run_past_the_stages_wall_clock_with_a_reply_that_holds_no_findings_list_fails_the_lane(self):
+        epic, printed = self.finish_epic_at_the_review()
+        action = self.spec_action_of(printed)
+        started = self.started(epic, action, "--wall-seconds", "60")
+
+        done = self.finish_lane(action, started, "I was still reading when time ran out.")
+
+        self.assert_failed_without_a_report(epic, action, done, "wall clock of 60 seconds")
+
+    def test_a_main_checkout_that_changed_fails_a_late_run_for_the_change_not_for_the_time(self):
+        epic, printed = self.finish_epic_at_the_review()
+        action = self.spec_action_of(printed)
+        started = self.started(epic, action, "--wall-seconds", "60")
+        (self.repo / "written-by-the-child.txt").write_text("oops\n", encoding="utf-8")
+        try:
+            done = self.finish_lane(action, started, "[]")
+        finally:
+            (self.repo / "written-by-the-child.txt").unlink()
+
+        self.assert_failed_without_a_report(epic, action, done, "changed while the child ran")
 
     def test_a_lane_that_never_started_fails_without_a_row(self):
         epic, printed = self.finish_epic_at_the_review()
