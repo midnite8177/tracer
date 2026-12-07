@@ -30,6 +30,7 @@ METADATA_IN_A_FILE = {"review.fixes": json.dumps([{"title": "Long function", "li
                       "factory.head": "1234567"}
 COMMENT_IN_A_FILE = "Review of a..b over 2 files: 2 findings.\n- standards, small, high: till.txt Long function"
 FAILING_STEPS = {"show a bead that does not exist", "claim a task another actor holds",
+                 "set metadata from a file and unset a key",
                  *(f"set a metadata key with {what}" for what in REFUSED_KEYS)}
 
 
@@ -215,6 +216,8 @@ class Play:
             held = Path(folder) / "metadata.json"
             held.write_text(json.dumps(METADATA_IN_A_FILE), encoding="utf-8")
             self.call("set metadata from a file", "Jeff Contract", "update", loose, "--metadata", f"@{held}")
+            self.call("set metadata from a file and unset a key", "Jeff Contract", "update", loose, "--metadata",
+                      f"@{held}", "--unset-metadata", "kept")
         self.show("show a bead whose metadata came from a file", loose)
         other = self.create("create a second epic", "other", "--title", "Print the receipts", "--type=epic")
         self.call("move a task to another epic", "Jeff Contract", "update", loose, f"--parent={other}")
@@ -307,6 +310,11 @@ class FakeBdContractTests(unittest.TestCase):
         self.assert_same("show a bead whose metadata came from a file")
         [shown] = self.fake.calls["show a bead whose metadata came from a file"].printed
         self.assertEqual({"kept": 2, **METADATA_IN_A_FILE}, shown["metadata"])
+
+    def test_metadata_from_a_file_beside_an_unset_fails_on_both_and_changes_nothing(self):
+        step = "set metadata from a file and unset a key"
+        self.assertNotEqual(0, self.real.calls[step].returncode, step)
+        self.assert_same(step)
 
     def test_a_comment_posted_from_a_file_has_the_file_s_text_on_both(self):
         self.assert_same("read a task's comments")

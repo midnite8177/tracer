@@ -29,7 +29,7 @@ read beads:
   prime
 --metadata @<file> merges the keys of the JSON object in the file into the bead's metadata, each value as the file
 holds it, where --set-metadata stores a value that reads as a number as a number; a --metadata that does not name a
-file is refused. A flag takes its value as --flag=value or as --flag value, as bd's does.
+file is refused, and so is one beside --set-metadata or --unset-metadata, which fails as it does in bd 1.2.2. A flag takes its value as --flag=value or as --flag value, as bd's does.
 A --set-metadata key of anything but letters, digits, underscores and dots fails the update and changes nothing, as it
 does in bd 1.2.2; a key in a --metadata file is held to no rule, as in bd. comment --file posts the file's text as the comment's.
 Any other subcommand, flag or form of list exits 1 naming it on stderr, so
@@ -425,8 +425,10 @@ def valid_key(key: str) -> str:
 
 def metadata_changes(flags: Flags) -> MetadataChanges:
     """The metadata an update changes, with every pair and every file parsed and checked before the update changes
-    anything. A file's keys go in first and a --set-metadata pair replaces one of them, as it does in bd. bd holds a
-    file's keys to no rule, so only a --set-metadata key is checked."""
+    anything. A file comes alone, as bd takes it. bd holds a file's keys to no rule, so only a --set-metadata key is
+    checked."""
+    if flags.values.get("--metadata") and (flags.values.get("--set-metadata") or flags.values.get("--unset-metadata")):
+        raise Failed("Error: cannot combine --metadata with --set-metadata or --unset-metadata")
     assigned: dict[str, object] = {}
     for named in flags.values.get("--metadata", []):
         assigned.update(metadata_in_file(named))

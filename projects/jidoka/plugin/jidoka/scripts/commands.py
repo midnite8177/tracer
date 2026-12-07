@@ -201,12 +201,17 @@ class MetadataChange:
 def update_metadata(bead: str, change: MetadataChange, cwd: Path, env: dict[str, str] | None) -> str:
     """Runs `bd update` on the bead with the change, as `run` does. The values go in `--metadata @<file>`, because a
     metadata value on the command line counts against the operating system's limit on a command, and the findings of a
-    large review can pass the Windows limit; a file has no such limit. bd merges the file's keys into the bead's."""
-    with tempfile.TemporaryDirectory() as folder:
-        written = Path(folder) / "metadata.json"
-        written.write_text(json.dumps(dict(change.assigned)), encoding="utf-8")
-        held = ["--metadata", f"@{written}"] if change.assigned else []
-        return run(["bd", "update", bead, *held, *unset_metadata(*change.removed)], cwd, env)
+    large review can pass the Windows limit; a file has no such limit. bd merges the file's keys into the bead's. bd
+    refuses `--metadata` beside `--unset-metadata`, so the keys the change removes go in a second call after it."""
+    printed = ""
+    if change.assigned:
+        with tempfile.TemporaryDirectory() as folder:
+            written = Path(folder) / "metadata.json"
+            written.write_text(json.dumps(dict(change.assigned)), encoding="utf-8")
+            printed = run(["bd", "update", bead, "--metadata", f"@{written}"], cwd, env)
+    if change.removed:
+        printed = run(["bd", "update", bead, *unset_metadata(*change.removed)], cwd, env)
+    return printed
 
 
 def metadata_of(bead: dict) -> dict:
