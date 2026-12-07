@@ -4,6 +4,8 @@
 The manager starts the child with T3's own tools, so this script runs on either side of the child's run.
 
   t3_tidy.py start --action <file> [--doc <path> ...] [--wall-seconds <n>]
+      The stage's wall clock is the epic's `wall_clocks` limit for `tidy`, else the fixed one; `--wall-seconds`
+      overrides both.
       Reads the batch's action, the JSON object the scheduler printed, from the file. Records the route, the time, the
       batch's files and a fingerprint of the main checkout, next to the batch's scratch folder. It prints one JSON
       object: `delegate_task`, the arguments of T3's `delegate_task` call, which the manager passes as they are (the
@@ -56,12 +58,12 @@ from pathlib import Path
 
 import discovered
 import ledger
-import lap_record
 import routes
+import rules
 import settings_reader
 import texts
 import tidy
-from commands import COMMAND_TIMEOUT_SECONDS, CommandError, run
+from commands import COMMAND_TIMEOUT_SECONDS, CommandError, read_bead, run
 from lap_outcomes import CUT_OFF, DONE, FAILED
 from t3_child import (CHILD, ChildError, ChildStart, Started, WallClockExceeded, record_child_runs, record_start,
                       reply_of_run, started_state)
@@ -201,8 +203,15 @@ def delegate_task_of(prompt: str, route: routes.Route, wall_seconds: int) -> dic
                        "model": route.model, "options": {route.effort_option: route.effort}}}
 
 
-def start(batch: TidyBatch, docs: list[str], wall_seconds: int, home: Path, main_tree: Path) -> dict:
+def wall_seconds_of(epic: dict, given: int | None) -> int:
+    """The batch's wall clock: the one the caller gave, else the tidy stage's limit from the epic's `wall_clocks`
+    rule, else the fixed one."""
+    return given if given is not None else rules.of_epic(epic).wall_clock_seconds(tidy.STAGE.name)
+
+
+def start(batch: TidyBatch, docs: list[str], given_wall_seconds: int | None, home: Path, main_tree: Path) -> dict:
     route = opencode_route(home)
+    wall_seconds = wall_seconds_of(read_bead(batch.epic, main_tree), given_wall_seconds)
     plugin = Path(__file__).resolve().parent.parent
     diff = tidy.diff_of(batch.base, batch.head, batch.files, main_tree)
     prompt = prompt_of(batch, docs, diff, plugin)
@@ -293,8 +302,9 @@ def main(argv: list[str]) -> int:
     starting.add_argument("--action", required=True, help="a file that holds the batch's action as the scheduler "
                                                           "printed it, a JSON object")
     starting.add_argument("--doc", action="append", help="the path of the glossary or a house rules file; once each")
-    starting.add_argument("--wall-seconds", type=int, default=lap_record.wall_clock_seconds(tidy.STAGE.name),
-                          help="the wall clock of the stage, after which the manager cancels the child")
+    starting.add_argument("--wall-seconds", type=int,
+                          help="the wall clock of the stage, after which the manager cancels the child; the epic's "
+                               "`wall_clocks` limit for `tidy`, else the fixed one, when left out")
     starting.add_argument("--jidoka-home", help="the folder that holds jidoka's per-machine state")
     finishing = modes.add_parser("finish", help="record the child's run")
     finishing.add_argument("--scratch", required=True, help="the batch's scratch folder, as given to start")

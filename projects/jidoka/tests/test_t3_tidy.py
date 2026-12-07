@@ -129,6 +129,22 @@ class AT3TidyBatchStartsAsAnOpenCodeChildTaskTests(T3TidyCase):
 
         self.assertEqual((600, STARTED_AT + 600), (started["wall_seconds"], started["deadline"]))
 
+    def test_start_prints_the_deadline_from_the_epics_wall_clocks_rule_for_the_tidy_stage(self):
+        epic, _, printed = self.finish_epic_whose_task_built_a_commented_file()
+        self.rules_set(epic, 'wall_clocks={"tidy": 50}')
+
+        started = self.started(self.tidy_action_of(printed))
+
+        self.assertEqual((50 * 60, STARTED_AT + 50 * 60), (started["wall_seconds"], started["deadline"]))
+        self.assertEqual(50 * 60 * 1000, started["delegate_task"]["timeoutMs"])
+
+    def test_start_for_an_epic_without_the_rule_prints_the_fixed_tidy_limit(self):
+        _, _, printed = self.finish_epic_whose_task_built_a_commented_file()
+
+        started = self.started(self.tidy_action_of(printed))
+
+        self.assertEqual((30 * 60, STARTED_AT + 30 * 60), (started["wall_seconds"], started["deadline"]))
+
     def test_a_local_tier_that_does_not_route_to_t3_opencode_refuses_to_start(self):
         _, _, printed = self.finish_epic_whose_task_built_a_commented_file()
         action = self.tidy_action_of(printed)
