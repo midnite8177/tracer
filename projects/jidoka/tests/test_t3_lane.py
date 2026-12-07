@@ -135,6 +135,21 @@ class TheSpecLaneStartsAsAT3ChildTaskTests(T3LaneCase):
 
         self.assertEqual((600, STARTED_AT + 600), (started["wall_seconds"], started["deadline"]))
 
+    def test_start_prints_the_deadline_from_the_epics_wall_clocks_rule_for_the_review_stage(self):
+        epic, printed = self.finish_epic_at_the_review()
+        self.rules_set(epic, 'wall_clocks={"review": 50}')
+
+        started = self.started(epic, self.spec_action_of(printed))
+
+        self.assertEqual((50 * 60, STARTED_AT + 50 * 60), (started["wall_seconds"], started["deadline"]))
+
+    def test_start_for_an_epic_without_the_rule_prints_the_fixed_review_limit(self):
+        epic, printed = self.finish_epic_at_the_review()
+
+        started = self.started(epic, self.spec_action_of(printed))
+
+        self.assertEqual((30 * 60, STARTED_AT + 30 * 60), (started["wall_seconds"], started["deadline"]))
+
     def test_a_second_tier_that_does_not_route_to_t3_refuses_to_start(self):
         epic, printed = self.finish_epic_at_the_review()
         action = self.spec_action_of(printed)

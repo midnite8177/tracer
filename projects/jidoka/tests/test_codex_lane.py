@@ -169,6 +169,28 @@ class TheSpecLaneRunsInCodexTests(CodexLaneCase):
         self.assertAlmostEqual(row["dollars"], float(self.metadata(epic)["spend.dollars"]), places=6)
 
 
+class TheLaneRunsUnderTheEpicsReviewWallClockTests(CodexLaneCase):
+    def test_the_wall_clock_is_the_one_the_epics_wall_clocks_rule_gives_the_review_stage(self):
+        epic, printed = self.finish_epic_at_the_review()
+        self.rules_set(epic, 'wall_clocks={"review": 50}')
+        self.codex_ends(message="[]")
+
+        done = self.run_lane(epic, self.spec_action_of(printed))
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(50 * 60, json.loads(done.stdout)["wall_seconds"])
+
+    def test_a_wall_seconds_flag_wins_over_the_epics_rule(self):
+        epic, printed = self.finish_epic_at_the_review()
+        self.rules_set(epic, 'wall_clocks={"review": 50}')
+        self.codex_ends(message="[]")
+
+        done = self.run_lane(epic, self.spec_action_of(printed), "--wall-seconds", "600")
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(600, json.loads(done.stdout)["wall_seconds"])
+
+
 class AFailedCodexRunExitsOneAndLeavesNoReportTests(CodexLaneCase):
     def assert_failed_without_a_report(self, epic: str, action: dict, done: subprocess.CompletedProcess,
                                        reason: str) -> None:

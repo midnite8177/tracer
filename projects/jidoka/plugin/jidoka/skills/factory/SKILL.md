@@ -791,7 +791,9 @@ the printed route, native Sonnet, with the prompt of a native batch.
    action's own `epic`, `worktree`, `report`, `base` and `head`, one `--file`
    for each of its `files`, and one `--doc` for the glossary and for each
    file of the house rules. The script starts `codex exec` in a read-only
-   sandbox in that worktree, stops it at the stage's wall clock, writes the
+   sandbox in that worktree, stops it at the stage's wall clock (the epic's
+   `wall_clocks` limit for `review`, which the script reads itself, else the
+   fixed one), writes the
    lane's report from codex's last message, and records the lane's ledger row
    with harness codex and codex's tokens. It exits 0 when the report is
    written. Any other exit, a usage limit included, is the route failing:
@@ -866,7 +868,8 @@ the printed route, native Sonnet, with the prompt of a native batch.
       --base <base> --head <head> --file <file> ... --doc <path> ...
       --jidoka-home ...` with the same fields as the codex lane. It records
       the route and the start and prints `delegate_task`, `reply`,
-      `wall_seconds` and `deadline`. Exit 1 is the route failing: run `route.py
+      `wall_seconds` (the epic's `wall_clocks` limit for `review`, else the
+      fixed one) and `deadline`. Exit 1 is the route failing: run `route.py
       fallback`.
    2. Call `delegate_task` with the printed `delegate_task` object as its
       arguments, changed in no part. The child reads the review worktree by

@@ -17,6 +17,7 @@ import clock
 import ledger
 import review
 import routes
+import rules
 from prices import Tokens
 
 FENCED_BLOCK = re.compile(r"```[A-Za-z]*\s*\n(.*?)```", re.DOTALL)
@@ -39,6 +40,12 @@ class Lane:
     head: str
     files: list[str]
     docs: list[str]
+
+
+def wall_seconds_of(epic: dict, given: int | None) -> int:
+    """The lane's wall clock: the one the caller gave, else the review stage's limit from the epic's `wall_clocks`
+    rule, else the fixed one."""
+    return given if given is not None else rules.of_epic(epic).wall_clock_seconds(REVIEW_STAGE)
 
 
 def prompt_of(lane: Lane, epic: dict, plugin: Path, no_writes: str, outside_worktree: bool) -> str:

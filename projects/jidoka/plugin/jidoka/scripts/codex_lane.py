@@ -5,9 +5,12 @@
 ...` is what the manager runs in place of an agent for the lane's action, passing the action's own fields. It starts
 `codex exec` in the review worktree in a read-only sandbox, with the route's model and effort when the route names
 them, and under the stage's wall clock, which bounds codex's own retries of a lost connection, and sends it the lane's
-prompt on stdin. A read-only sandbox cannot write the lane's report, so the script writes it from codex's last message:
-a JSON list of findings, read as the review's settle reads a native lane's report. A report that settle would refuse
-is a failed run, and the script leaves no report behind for a failed run.
+prompt on stdin. The wall clock is the epic's `wall_clocks` limit for `review`, else the fixed one; `--wall-seconds`
+overrides both, and the success line on stdout names the wall clock the run had.
+
+A read-only sandbox cannot write the lane's report, so the script writes it from codex's last message: a JSON list of
+findings, read as the review's settle reads a native lane's report. A report that settle would refuse is a failed run,
+and the script leaves no report behind for a failed run.
 
 It writes the one ledger row of the run on the epic, stage `review`, harness codex, with the token totals codex printed.
 
@@ -33,13 +36,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import clock
-import lap_record
 import processes
 import settings_reader
 import review
 import routes
 from commands import COMMAND_TIMEOUT_SECONDS, CommandError, read_bead
-from lane_report import REVIEW_STAGE, Lane, LaneError, prompt_of, record, write_report
+from lane_report import Lane, LaneError, prompt_of, record, wall_seconds_of, write_report
 from lap_outcomes import DONE, FAILED
 from prices import NO_TOKENS, Tokens, count_of
 
@@ -47,6 +49,13 @@ CODEX = routes.CODEX_HARNESS
 OUTPUT_NAME = "last-message.txt"
 STDERR_TAIL_LINES = 5
 READ_ONLY_SANDBOX = "You work in a read-only sandbox, so change no file and write nothing."
+
+
+@dataclass(frozen=True)
+class LaneRun:
+    """A lane that ended well: the number of findings in its report and the wall clock it ran under."""
+    findings: int
+    wall_seconds: int
 
 
 @dataclass(frozen=True)
@@ -128,8 +137,9 @@ def failure_of(ended: CodexRun, wall_seconds: int) -> str | None:
     return None
 
 
-def run_lane(lane: Lane, wall_seconds: int, home: Path, main_tree: Path) -> int:
-    """Runs the lane and records its row. Returns the number of findings; raises LaneError for a failed run."""
+def run_lane(lane: Lane, wall_seconds: int | None, home: Path, main_tree: Path) -> LaneRun:
+    """Runs the lane and records its row. Returns the number of findings and the wall clock the run had; raises
+    LaneError for a failed run. A `wall_seconds` of None is the epic's review limit."""
     route = routes.recorded_route_here(routes.SECOND_TIER, home)
     plugin = Path(__file__).resolve().parent.parent
     started = clock.now()
@@ -137,17 +147,19 @@ def run_lane(lane: Lane, wall_seconds: int, home: Path, main_tree: Path) -> int:
     outcome = FAILED
     lane.report.unlink(missing_ok=True)
     try:
-        prompt = prompt_of(lane, read_bead(lane.epic, main_tree), plugin, READ_ONLY_SANDBOX, False)
+        epic = read_bead(lane.epic, main_tree)
+        prompt = prompt_of(lane, epic, plugin, READ_ONLY_SANDBOX, False)
+        limit = wall_seconds_of(epic, wall_seconds)
         with tempfile.TemporaryDirectory(prefix="jidoka-codex-") as folder:
             last_message = Path(folder) / OUTPUT_NAME
-            ended = run_codex(codex_command(route, lane, last_message), prompt, lane, wall_seconds, last_message)
+            ended = run_codex(codex_command(route, lane, last_message), prompt, lane, limit, last_message)
         tokens = tokens_in(ended.stdout)
-        failure = failure_of(ended, wall_seconds)
+        failure = failure_of(ended, limit)
         if failure is not None:
             raise LaneError(failure)
         found = write_report(lane.report, ended.message, "codex")
         outcome = DONE
-        return found
+        return LaneRun(found, limit)
     except CommandError as error:
         raise LaneError(str(error)) from error
     finally:
@@ -163,8 +175,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--head", required=True, help="the head of the review's diff")
     parser.add_argument("--file", action="append", required=True, help="a file of the diff; once for each")
     parser.add_argument("--doc", action="append", help="the path of the glossary or a house rules file; once for each")
-    parser.add_argument("--wall-seconds", type=int, default=lap_record.wall_clock_seconds(REVIEW_STAGE),
-                        help="the wall clock of the stage, after which codex is stopped")
+    parser.add_argument("--wall-seconds", type=int, default=None,
+                        help="the wall clock of the stage, after which codex is stopped; the epic's review limit "
+                             "when left out")
     parser.add_argument("--jidoka-home", help="the folder that holds jidoka's per-machine state")
     args, extra = parser.parse_known_args(argv)
     if extra and not extra[0].startswith("-"):
@@ -178,11 +191,12 @@ def main(argv: list[str]) -> int:
         home = settings_reader.jidoka_home(args.jidoka_home)
         lane = Lane(args.epic, Path(args.worktree), Path(args.report), args.base, args.head, args.file,
                     args.doc or [])
-        found = run_lane(lane, args.wall_seconds, home, main_tree)
+        ran = run_lane(lane, args.wall_seconds, home, main_tree)
     except (LaneError, CommandError, routes.RouteError, settings_reader.SettingsError, OSError) as error:
         print(f"codex_lane: {error}", file=sys.stderr)
         return 1
-    print(json.dumps({"lane": review.SPEC, "report": str(lane.report), "findings": found}))
+    print(json.dumps({"lane": review.SPEC, "report": str(lane.report), "findings": ran.findings,
+                      "wall_seconds": ran.wall_seconds}))
     return 0
 
 

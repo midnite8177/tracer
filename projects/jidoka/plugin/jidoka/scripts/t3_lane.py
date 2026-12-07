@@ -5,6 +5,8 @@ The manager starts the child with T3's own tools, so this script runs on either 
 
   t3_lane.py start <epic> --worktree <review worktree> --report <review-spec.json> --base <sha> --head <sha>
       --file <path> ... [--doc <path> ...] [--wall-seconds <n>]
+      The stage's wall clock is the epic's `wall_clocks` limit for `review`, else the fixed one; `--wall-seconds`
+      overrides both.
       Records the route, the time and a fingerprint of the main checkout, next to the report. It prints one JSON
       object: `delegate_task`, the arguments of T3's `delegate_task` call, which the manager passes as they are (the
       child's task sends it to read the review worktree by absolute paths and to write nothing); `reply`, the path
@@ -43,13 +45,12 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-import lap_record
 import ledger
 import review
 import routes
 import settings_reader
 from commands import COMMAND_TIMEOUT_SECONDS, CommandError, read_bead
-from lane_report import LANE_TIER, REVIEW_STAGE, Lane, LaneError, prompt_of, write_report
+from lane_report import LANE_TIER, REVIEW_STAGE, Lane, LaneError, prompt_of, wall_seconds_of, write_report
 from lap_outcomes import DONE, FAILED
 from t3_child import (CHILD, ChildError, ChildStart, NoOwnFields, check_child_run, record_child_runs, record_start,
                       started_state)
@@ -83,12 +84,14 @@ def delegate_task_of(prompt: str, route: routes.Route) -> dict:
                        "options": {route.effort_option: route.effort}}}
 
 
-def start(lane: Lane, wall_seconds: int, home: Path, main_tree: Path) -> dict:
+def start(lane: Lane, wall_seconds: int | None, home: Path, main_tree: Path) -> dict:
     route = t3_route(home)
     plugin = Path(__file__).resolve().parent.parent
-    prompt = prompt_of(lane, read_bead(lane.epic, main_tree), plugin, READ_ONLY, True)
+    epic = read_bead(lane.epic, main_tree)
+    prompt = prompt_of(lane, epic, plugin, READ_ONLY, True)
     lane.report.unlink(missing_ok=True)
-    child = ChildStart(state_path(lane.report), reply_path(lane.report), lane.epic, route, wall_seconds)
+    child = ChildStart(state_path(lane.report), reply_path(lane.report), lane.epic, route,
+                       wall_seconds_of(epic, wall_seconds))
     return record_start(child, main_tree, NoOwnFields(), delegate_task_of(prompt, route))
 
 
@@ -126,8 +129,9 @@ def main(argv: list[str]) -> int:
     starting.add_argument("--head", required=True, help="the head of the review's diff")
     starting.add_argument("--file", action="append", required=True, help="a file of the diff; once for each")
     starting.add_argument("--doc", action="append", help="the path of the glossary or a house rules file; once each")
-    starting.add_argument("--wall-seconds", type=int, default=lap_record.wall_clock_seconds(REVIEW_STAGE),
-                          help="the wall clock of the stage, after which the manager cancels the child")
+    starting.add_argument("--wall-seconds", type=int, default=None,
+                          help="the wall clock of the stage, after which the manager cancels the child; the "
+                               "epic's review limit when left out")
     starting.add_argument("--jidoka-home", help="the folder that holds jidoka's per-machine state")
     finishing = modes.add_parser("finish", help="write the report from the child's reply and record the run")
     finishing.add_argument("--report", required=True, help="the lane's report, as given to start")
