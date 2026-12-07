@@ -3227,7 +3227,7 @@ class FullTrackLapTests(FullTrackCase):
         self.assertEqual(["spec-check"], self.stages_of(again))
         metadata = self.metadata(lap.task)
         self.assertEqual(("spec-check", 0, 1), (metadata["lap.stage"], metadata["lap.tries"],
-                                                 metadata["lap.cutoffs.spec-check"]))
+                                                 metadata["lap.cutoffs.spec_check"]))
 
 
 class AppCheckTests(FullTrackCase):
@@ -3420,7 +3420,29 @@ class AppCheckTests(FullTrackCase):
         self.assertEqual(["app-check"], self.stages_of(again))
         metadata = self.metadata(lap.task)
         self.assertEqual(("app-check", 0, 1), (metadata["lap.stage"], metadata["lap.tries"],
-                                                metadata["lap.cutoffs.app-check"]))
+                                                metadata["lap.cutoffs.app_check"]))
+
+    def test_an_app_check_cut_off_a_second_time_counts_two_cutoffs_and_runs_again(self):
+        lap = self.open_full_lap_under_holdouts()
+        self.finish_build(lap)
+
+        self.report_printed(lap.epic, lap.task, "cut off")
+        again = self.report_printed(lap.epic, lap.task, "cut off")
+
+        self.assertEqual(["app-check"], self.stages_of(again))
+        self.assertEqual(2, self.metadata(lap.task)["lap.cutoffs.app_check"])
+        self.assertTrue(any("cutoff 2 of 3" in text for text in self.texts(lap.task)))
+
+    def test_an_app_check_cut_off_before_its_count_was_recorded_runs_again_as_its_first_cutoff(self):
+        lap = self.open_full_lap_under_holdouts()
+        self.finish_build(lap)
+        self.bd_here("comment", lap.task, "The app check was cut off, cutoff 1 of 3, because it ran past its limit.")
+        self.assertNotIn("lap.cutoffs.app_check", self.metadata(lap.task))
+
+        again = self.report_printed(lap.epic, lap.task, "cut off")
+
+        self.assertEqual(["app-check"], self.stages_of(again))
+        self.assertEqual(1, self.metadata(lap.task)["lap.cutoffs.app_check"])
 
     def test_two_app_checks_never_share_a_slot(self):
         epic = self.new_epic()

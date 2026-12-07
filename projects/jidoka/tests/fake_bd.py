@@ -26,6 +26,8 @@ read beads:
   gc --skip-decay --force
   prime
 A flag takes its value as --flag=value or as --flag value, as bd's does.
+A --set-metadata key of anything but letters, digits, underscores and dots fails the update and changes nothing,
+as it does in bd 1.2.2.
 Any other subcommand, flag or form of list exits 1 naming it on stderr, so
 a script that starts making a new call fails its tests until the fake
 learns it, and test_fake_bd.py checks the fake's answer against real bd's.
@@ -69,6 +71,7 @@ import io
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -84,6 +87,7 @@ BLOCKS = "blocks"
 PARENT_CHILD = "parent-child"
 DISCOVERED_FROM = "discovered-from"
 CLOSED = "closed"
+METADATA_KEY = re.compile(r"[A-Za-z0-9_.]+")
 PRIME_TEXT = "# Beads Workflow Context\n\nThe fake bd stands in for bd prime here.\n"
 GC_TEXT = "GC complete"
 
@@ -378,6 +382,12 @@ def add_label(bead: dict, label: str) -> None:
 def update(store: dict, flags: Flags, cwd: Path, environ: Mapping[str, str]) -> bool:
     need_positionals("update", flags, 1)
     bead = bead_in(store, flags.positionals[0])
+    for pair in flags.values.get("--set-metadata", []):
+        key = pair.partition("=")[0]
+        if key and not METADATA_KEY.fullmatch(key):
+            print(f"Error: invalid metadata key {key!r}: use letters, digits, underscores and dots only",
+                  file=sys.stderr)
+            return False
     if "--claim" in flags.switches:
         claimer = actor(cwd, environ)
         if bead["assignee"] and bead["assignee"] != claimer:

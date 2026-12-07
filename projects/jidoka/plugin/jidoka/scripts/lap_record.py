@@ -279,7 +279,9 @@ def task_in_worktree(worktree: Path, main_tree: Path) -> dict:
 
 
 def cutoffs_key(stage: str) -> str:
-    return f"{CUTOFFS_KEY_PREFIX}{stage}"
+    """The metadata key that holds a stage's cutoffs. bd accepts only letters, digits, underscores and dots in a key,
+    so the hyphen of `app-check` and `spec-check` becomes an underscore."""
+    return f"{CUTOFFS_KEY_PREFIX}{stage.replace('-', '_')}"
 
 
 def opening(lap: Lap) -> list[str]:

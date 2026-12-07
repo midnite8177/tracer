@@ -25,7 +25,9 @@ REPLACED = f"{NOTE}\n\n## Acceptance specs\n\n1. A shopper pays by card | and th
 TESTS_BASE = "4e1d2c3b4a5968778695a4b3c2d1e0f9a8b7c6d5"
 TESTS_COMMAND = '"/usr/bin/python3" "/tmp/runner.py" "/tmp/runs" -k test_card'
 MISSING = "nope-1"
-FAILING_STEPS = {"show a bead that does not exist", "claim a task another actor holds"}
+REFUSED_KEYS = {"a hyphen": "app-check", "a colon": "route:native", "a space": "app check"}
+FAILING_STEPS = {"show a bead that does not exist", "claim a task another actor holds",
+                 *(f"set a metadata key with {what}" for what in REFUSED_KEYS)}
 
 
 @dataclass(frozen=True)
@@ -196,6 +198,9 @@ class Play:
                   "--set-metadata", "kept=1")
         self.call("unset a metadata key", "Jeff Contract", "update", loose, "--unset-metadata", "holdouts")
         self.show("show a bead whose metadata key was unset", loose)
+        for what, key in REFUSED_KEYS.items():
+            self.call(f"set a metadata key with {what}", "Jeff Contract", "update", loose, "--set-metadata",
+                      f"lap.cutoffs.{key}=1")
         self.call("set a key and unset one the bead lacks", "Jeff Contract", "update", loose, "--set-metadata",
                   "kept=2", "--unset-metadata", "absent")
         self.show("show a bead after unsetting a key it lacked", loose)
@@ -274,6 +279,12 @@ class FakeBdContractTests(unittest.TestCase):
 
     def test_show_prints_the_fields_the_scripts_read_metadata_typed_as_bd_types_it(self):
         self.assert_same("show the epic and its tasks")
+
+    def test_a_metadata_key_with_a_character_bd_refuses_fails_on_both(self):
+        for what in REFUSED_KEYS:
+            step = f"set a metadata key with {what}"
+            self.assertNotEqual(0, self.real.calls[step].returncode, step)
+            self.assert_same(step)
 
     def test_a_metadata_key_that_was_unset_is_gone_and_the_others_stay(self):
         self.assert_same("show a bead whose metadata key was unset")
