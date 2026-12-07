@@ -11,7 +11,8 @@ table follows with one row for each task of the epic:
   stage  the lap's stage; merged for a closed task, and no lap yet for an open one with no lap.
   tries  the tries the lap has used against the cap of its stage, three for the build, two for the merge.
   time   for a lap at a stage with a wall clock, the minutes the stage has run, the clock, and the minutes
-         left, or over when the clock has run out.
+         left, or over when the clock has run out. The clock is the epic's wall_clocks rule for the stage,
+         else the fixed one.
 After the epics it lists the slots the machine's running epics hold, as slots.py records them, one line for each with
 the slot, the epic and the task that hold it. Those are the epics of every repo whose heartbeat is fresh, not only
 this repo's, and the list is left out when no slot is held. When an Antigravity host's scheduler left a fresh reading
@@ -37,6 +38,7 @@ import clock
 import heartbeat
 import lap_record
 import pause
+import rules
 import settings_reader
 import slots
 from commands import COMMAND_TIMEOUT_SECONDS, FACTORY_LABEL, CommandError, NotAWholeNumber, labels_of, metadata_of
@@ -66,20 +68,21 @@ def tries_of(metadata: dict, stage: str) -> str:
     return f"{lap_record.tries_used(metadata, stage)}/{lap_record.try_cap(stage)}"
 
 
-def time_of(metadata: dict, stage: str, now: int) -> str:
-    """The stage's time against its wall clock; nothing for a lap at rest or one that records no start."""
+def time_of(metadata: dict, stage: str, epic_rules: rules.Rules, now: int) -> str:
+    """The stage's time against its wall clock, the one the epic's rules give it; nothing for a lap at rest or one
+    that records no start."""
     if stage in lap_record.RESTING_STAGES:
         return NO_VALUE
     started = lap_record.started_of(metadata)
     if started is None:
         return NO_VALUE
-    clock = lap_record.wall_clock_seconds(stage)
+    clock = epic_rules.wall_clock_seconds(stage)
     elapsed = max(0, now - started)
     left = f"({minutes(clock - elapsed)} left)" if elapsed <= clock else "(over)"
     return f"{minutes(elapsed)} of {minutes(clock)} {left}"
 
 
-def row_of(task: dict, now: int) -> tuple[str, ...]:
+def row_of(task: dict, epic_rules: rules.Rules, now: int) -> tuple[str, ...]:
     metadata = metadata_of(task)
     stage = lap_record.stage_of(metadata)
     lap = lap_record.number_of(metadata) or NO_VALUE
@@ -87,11 +90,11 @@ def row_of(task: dict, now: int) -> tuple[str, ...]:
         return str(task["id"]), lap, lap_record.MERGED if stage else "closed", NO_VALUE, NO_VALUE
     if not stage:
         return str(task["id"]), NO_VALUE, "no lap yet", NO_VALUE, NO_VALUE
-    return str(task["id"]), lap, stage, tries_of(metadata, stage), time_of(metadata, stage, now)
+    return str(task["id"]), lap, stage, tries_of(metadata, stage), time_of(metadata, stage, epic_rules, now)
 
 
-def table(tasks: list[dict], now: int) -> list[str]:
-    rows = [COLUMNS] + [row_of(task, now) for task in sorted(tasks, key=lambda task: str(task["id"]))]
+def table(tasks: list[dict], epic_rules: rules.Rules, now: int) -> list[str]:
+    rows = [COLUMNS] + [row_of(task, epic_rules, now) for task in sorted(tasks, key=lambda task: str(task["id"]))]
     widths = [max(len(row[column]) for row in rows) for column in range(len(COLUMNS))]
     titles = ["title"] + [str(task.get("title") or "") for task in sorted(tasks, key=lambda task: str(task["id"]))]
     return ["  " + "  ".join(cell.ljust(width) for cell, width in zip(row, widths)) + "  " + title
@@ -113,7 +116,7 @@ def epic_lines(epic: dict, home: Path, main_tree: Path, now: int) -> list[str]:
     brake = caps.brake_of(epic)
     if brake.is_on:
         lines.append(f"  brake on at the {brake.stage}: {brake.laps} laps in a row parked there")
-    return lines + table(read_epic(epic, main_tree).task_beads, now)
+    return lines + table(read_epic(epic, main_tree).task_beads, rules.of_epic(epic), now)
 
 
 def slot_lines(home: Path, now: int) -> list[str]:
@@ -168,7 +171,7 @@ def main(argv: list[str]) -> int:
     try:
         main_tree = settings_reader.main_worktree(Path.cwd(), COMMAND_TIMEOUT_SECONDS)
         printed = status(settings_reader.jidoka_home(args.jidoka_home), main_tree, clock.now())
-    except (EpicsError, EpicReadError, SchedulerError, NotAWholeNumber, CommandError,
+    except (EpicsError, EpicReadError, SchedulerError, NotAWholeNumber, CommandError, rules.RulesError,
             settings_reader.SettingsError, OSError) as error:
         print(f"status: {error}", file=sys.stderr)
         return 1

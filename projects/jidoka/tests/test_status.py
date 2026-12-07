@@ -20,6 +20,7 @@ import slots  # noqa: E402
 LAUNCHER = PLUGIN / "bin" / "jidoka-run"
 HEARTBEAT = PLUGIN / "scripts" / "heartbeat.py"
 STATUS = PLUGIN / "scripts" / "status.py"
+RULES = PLUGIN / "scripts" / "rules.py"
 
 RUN_TIMEOUT_SECONDS = 120
 HUMAN = "Pat Human"
@@ -82,6 +83,15 @@ class StatusCase(unittest.TestCase):
         path.parent.mkdir(exist_ok=True)
         path.write_text(json.dumps({"epic": epic, "time": int(time.time()) - seconds_ago, "session": session}),
                         encoding="utf-8")
+
+    def give_the_epic_wall_clocks(self, epic: str, wall_clocks: dict[str, int]) -> None:
+        fixture.write_repo_settings(self.repo, self.home, {
+            "lap_test_scope": "targeted", "worker_commands": [], "slot_use": None, "lap_limit": 1,
+            "apps": [{"name": "shop", "kind": "program", "way_in": "its command line", "build": "make", "run": None,
+                      "test": "make test", "test_target": "-k <name>", "test_full": None, "hand_run": [],
+                      "acceptance": "it works"}]})
+        done = self.script(RULES, "set", epic, f"wall_clocks={json.dumps(wall_clocks)}")
+        self.assertEqual(0, done.returncode, done.stderr)
 
     def status(self) -> str:
         done = self.script(STATUS)
@@ -200,6 +210,21 @@ class StatusTests(StatusCase):
         self.assertIn("Read the card", build_row)
         self.assertEqual(["1", "merge", "1/2"], merge_row.split()[1:4])
         self.assertIn("31m of 30m (over)", merge_row)
+
+    def test_it_measures_a_stage_against_the_time_the_epics_wall_clocks_rule_gives_it(self):
+        epic = self.new_epic("Take card payments", "factory")
+        now = int(time.time())
+        building = self.new_task(epic, "Read the card", lap_number="2", lap_stage="build", lap_tries="1",
+                                 lap_started=str(now - 70 * MINUTE - 30))
+        merging = self.new_task(epic, "Print the slip", lap_number="1", lap_stage="merge", lap_tries="0",
+                                lap_mergetries="1", lap_started=str(now - 31 * MINUTE))
+        self.give_the_epic_wall_clocks(epic, {"build": 90})
+        self.write_beat(epic, 40, MANAGER_SESSION)
+
+        rows = self.status().splitlines()
+
+        self.assertIn("70m of 90m (19m left)", next(line for line in rows if building in line))
+        self.assertIn("31m of 30m (over)", next(line for line in rows if merging in line))
 
     def test_it_shows_the_age_of_the_epics_heartbeat(self):
         epic = self.new_epic("Take card payments", "factory")
