@@ -180,7 +180,7 @@ def enabled_problem(jidoka: list[dict], folder: Path) -> str | None:
     """The refusal for a config dir whose jidoka entries show none enabled, or None when one is."""
     if any(plugin.get("enabled") is True for plugin in jidoka):
         return None
-    why ="jidoka is installed there but disabled" if jidoka else "claude lists no jidoka plugin there"
+    why = "jidoka is installed there but disabled" if jidoka else "claude lists no jidoka plugin there"
     return (f"{folder} does not have jidoka enabled, because {why}. Run install.py --config-dir {folder} from "
             f"your jidoka checkout, then start a new session and run {routes.slash_command('factory')} again")
 
