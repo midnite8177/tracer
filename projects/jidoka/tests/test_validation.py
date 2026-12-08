@@ -577,7 +577,8 @@ class ValidationRestartTests(ValidationHoldoutsCase):
         return {**env, "PATH": f"{wrapper}{os.pathsep}{env['PATH']}"} if wrapper.is_dir() else env
 
     def make_the_gate_comment_fail_once(self) -> None:
-        """Puts a bd ahead of the fake one that refuses the first comment that starts the gate comment."""
+        """Puts a bd ahead of the fake one. It refuses the first `bd comment --file` whose file text starts with
+        'Acceptance gate:', and it passes every other call to the fake bd."""
         wrapper = self.root / "failing-bin"
         wrapper.mkdir(exist_ok=True)
         refused = self.root / "gate-comment-refused"
@@ -587,8 +588,10 @@ class ValidationRestartTests(ValidationHoldoutsCase):
             "import subprocess, sys",
             "from pathlib import Path",
             f"refused = Path({str(refused)!r})",
-            "if (sys.argv[1:2] == ['comment'] and any(each.startswith('Acceptance gate:') for each in sys.argv[2:])",
-            "        and not refused.exists()):",
+            "args = sys.argv[1:]",
+            "named = args[args.index('--file') + 1] if '--file' in args[:-1] else None",
+            "text = Path(named).read_text(encoding='utf-8') if named else ''",
+            "if args[:1] == ['comment'] and text.startswith('Acceptance gate:') and not refused.exists():",
             "    refused.write_text('refused', encoding='utf-8')",
             "    print('Error: the gate comment cannot be written', file=sys.stderr)",
             "    sys.exit(1)",
@@ -649,6 +652,16 @@ class ValidationRestartTests(ValidationHoldoutsCase):
         self.next_printed(epic)
 
         self.assertEqual(counted, self.metadata(epic).get("review.passes"))
+
+    def test_a_restart_counts_the_pass_of_a_head_that_no_count_was_saved_for(self):
+        epic, _ = self.holdouts_passed_but_the_gate_failed()
+        counted = int(self.metadata(epic).get("review.passes"))
+        self.bd_here("update", epic, "--unset-metadata", "validation.counted_head",
+                     "--set-metadata", f"review.passes={counted - 1}")
+
+        self.next_printed(epic)
+
+        self.assertEqual(counted, int(self.metadata(epic).get("review.passes")))
 
     def test_a_validation_that_passed_on_an_older_head_is_run_again(self):
         epic, _ = self.holdouts_passed_but_the_gate_failed()
