@@ -88,6 +88,20 @@ class TheGateCommentListsTheItemsTests(GateDecisionsCase):
         self.assertIn(f"Assumptions:\n1. {task} {self.shown(task)['title']}: {ASSUMPTION}", comment)
         self.assertNotIn("nothing to say", comment)
 
+    def test_an_epic_with_three_hundred_long_assumptions_reaches_the_gate_with_all_of_them_in_one_comment(self):
+        epic, task, _ = self.handed_off()
+        assumptions = [f"item {number}: {ASSUMPTION}{', and so on' * 30}" for number in range(1, 301)]
+        for assumption in assumptions:
+            test_scheduler.fixture.fake_beads_call(self.repo, ["comment", task, f"assumption: {assumption}"], "jidoka")
+
+        self.build_done(epic, task)
+
+        comment = self.gate_comment(epic)
+        self.assertGreater(len(comment), 100_000)
+        self.assertEqual("waiting", self.metadata(epic).get("gate.state"))
+        for number in (1, 150, 300):
+            self.assertIn(f"{number}. {task} {self.shown(task)['title']}: {assumptions[number - 1]}", comment)
+
     def test_the_gate_comment_lists_each_public_api_change_a_task_records(self):
         epic, task, _ = self.handed_off()
         self.comment(task, f"public API change: {API_CHANGE}")

@@ -57,8 +57,8 @@ from typing import TextIO
 
 import processes
 import settings_reader
-from commands import (COMMAND_TIMEOUT_SECONDS, CommandError, bd_list, capture, head_of, metadata_of, read_bead, run,
-                      worktree_list)
+from commands import (COMMAND_TIMEOUT_SECONDS, CommandError, bd_list, capture, commit_from_file, head_of, metadata_of,
+                      read_bead, run, worktree_list)
 from full_suite import FullSuiteFailed, run_full_suite
 from settings_reader import Settings
 
@@ -305,6 +305,12 @@ def landed_work_texts(bead: str, checkout: Path) -> list[str]:
     return [f"{each.get('title') or ''}\n{each.get('description') or ''}" for each in beads]
 
 
+def commit_landing(worktree: Path, message: str, settings: Settings) -> None:
+    """Commits what is staged in the worktree as a commit that lands on main, with the message keeping its attribution
+    trailers only when the settings say so."""
+    commit_from_file(settings.commit_message(message), worktree)
+
+
 def squash_onto_main(bead: str, branch: str, worktree: Path, message: str, checkout: Path,
                      settings: Settings) -> str:
     """Rebuilds the branch as one commit on main's head and fast-forwards main to it; returns the new sha."""
@@ -315,7 +321,7 @@ def squash_onto_main(bead: str, branch: str, worktree: Path, message: str, check
         print(f"No tests for {app}: it has no test command, so the full suite skips it.", flush=True)
     run_full_suite(settings.full_suite(), worktree)
     run(["git", "reset", "--soft", "main"], worktree, None)
-    run(["git", "commit", "-q", "-m", settings.commit_message(message)], worktree, None)
+    commit_landing(worktree, message, settings)
     run(["git", "merge", "--ff-only", branch], checkout, None)
     return run(["git", "rev-parse", "HEAD"], checkout, None).strip()
 

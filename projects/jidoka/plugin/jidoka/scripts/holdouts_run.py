@@ -35,8 +35,8 @@ import recorded_validation
 import spec_time_limit
 import validation
 import validation_merge
-from commands import (HUMAN_LABEL, NONE_YET, SCRATCH_FOLDER, env_as_factory, metadata_of, read_bead, run, set_metadata,
-                      unset_metadata)
+from commands import (HUMAN_LABEL, NONE_YET, SCRATCH_FOLDER, MetadataChange, comment_from_file, env_as_factory,
+                      metadata_of, read_bead, run, set_metadata, unset_metadata)
 from epic_task import NewTask, file_task
 from epics import HOLDOUTS_PENDING_KEY, PENDING, awaits_holdouts
 from lap_record import SIMPLE_TRACK
@@ -111,16 +111,16 @@ def reach_the_gate_after_a_pass(epic: str, branch: str, recorded: RecordedValida
                                 main_tree: Path) -> ValidationResult:
     """Writes the gate of an epic whose validation passed, runs no validation stage, and removes the validation
     worktree that the failed write left."""
-    validation.write_the_gate(epic, branch, recorded, list(settings.hand_run()), main_tree)
+    validation.reach_the_gate(epic, branch, recorded, list(settings.hand_run()), main_tree)
     remove_worktree(validation_merge.worktree_of(epic, main_tree), main_tree)
     return ValidationResult(recorded, [], None)
 
 
-def validate(epic: str, branch: str, shown: dict, settings: Settings, home: Path, main_tree: Path) -> ValidationResult:
+def validate(epic: str, branch: str, passed: RecordedValidation | None, settings: Settings, home: Path,
+             main_tree: Path) -> ValidationResult:
     """Validates the epic. An epic with holdouts whose suite is green keeps its worktree, does not reach the gate and
-    waits for its holdouts to run; any other epic is settled as validation settles it. An epic that records a passed
-    validation on the epic branch's current head goes to the gate instead."""
-    passed = passed_on_the_head(shown, branch, main_tree)
+    waits for its holdouts to run; any other epic is settled as validation settles it. An epic whose caller found a
+    validation passed on the epic branch's current head, as `passed_on_the_head` finds it, goes to the gate instead."""
     if passed is not None:
         return reach_the_gate_after_a_pass(epic, branch, passed, settings, main_tree)
     listed = holdouts.read(epic, main_tree)
@@ -130,7 +130,7 @@ def validate(epic: str, branch: str, shown: dict, settings: Settings, home: Path
         return ValidationResult(settled.recorded(settled.result), settled.filed, None)
     validated = suite.validated
     recorded = validated.recorded(PENDING)
-    validation.record(epic, recorded, WAITING_HEADLINE, set_metadata((HOLDOUTS_PENDING_KEY, PENDING)), main_tree)
+    validation.record(epic, recorded, WAITING_HEADLINE, MetadataChange({HOLDOUTS_PENDING_KEY: PENDING}, ()), main_tree)
     spec_time_limit.file_design_findings(epic, validated.slow, main_tree)
     return ValidationResult(recorded, [], HoldoutsToRun(epic, validated.head, suite.kept, len(listed)))
 
@@ -237,8 +237,8 @@ def settle_holdouts(epic: str, branch: str, settings: Settings, home: Path, main
                               "validation again by taking the validation metadata off the epic")
     settled = ValidationResult(replace(recorded, result=FAIL if red else PASS), filed, None)
     env = env_as_factory()
-    run(["bd", "comment", epic, f"Holdouts: {len(verdicts) - len(red)} of {len(verdicts)} passed on {to_run.head}."
-         + (f" The red ones are filed as {', '.join(filed)}." if filed else "")], main_tree, env)
+    comment_from_file(epic, f"Holdouts: {len(verdicts) - len(red)} of {len(verdicts)} passed on {to_run.head}."
+                      + (f" The red ones are filed as {', '.join(filed)}." if filed else ""), main_tree, env)
     run(["bd", "update", epic, *recorded_validation.result_metadata(settled.result),
          *unset_metadata(HOLDOUTS_PENDING_KEY, TRIES_KEY)], main_tree, env)
     if red:

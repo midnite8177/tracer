@@ -549,6 +549,6 @@ def settle_fix(epic: str, branch: str, settings: Settings, home: Path, main_tree
     filed = [file_found_outside(undone_work(epic, path, served_by(path, owed.findings)), epic, main_tree)
              for path in settled.undone]
     env = env_as_factory()
-    run(["bd", "comment", epic, settled.comment(FIX_COMMENT_SUBJECT)], main_tree, env)
+    comment_from_file(epic, settled.comment(FIX_COMMENT_SUBJECT), main_tree, env)
     run(["bd", "update", epic, *set_metadata((HEAD_KEY, settled.head)), *unset_metadata(FIXES_KEY)], main_tree, env)
     return Fixed(settled, filed)

@@ -28,7 +28,7 @@ import routes
 import rules
 import t3_tidy
 import tidy
-from commands import SCRATCH_FOLDER, env_as_factory, metadata_of, read_bead, run, set_metadata
+from commands import SCRATCH_FOLDER, comment_from_file, env_as_factory, metadata_of, read_bead, run, set_metadata
 from epic_branch import required_head
 from lap_outcomes import CUT_OFF, DONE
 from pass_support import Committed, accepts_any_change
@@ -217,9 +217,9 @@ def settle_local(epic: str, shown: dict, branch: str, settings: Settings, home: 
     run(["git", "update-ref", ref_of(epic), settled.head], main_tree, None)
     remove_worktree(found.worktree, main_tree)
     env = env_as_factory()
-    run(["bd", "comment", epic, f"The local tidy changed {len(settled.changed)} files in {ran.seconds} s, and the "
-                                f"commit {settled.head} stays on {ref_of(epic)}, not on the epic branch."],
-        main_tree, env)
+    comment_from_file(epic, f"The local tidy changed {len(settled.changed)} files in {ran.seconds} s, and the "
+                            f"commit {settled.head} stays on {ref_of(epic)}, not on the epic branch.",
+                      main_tree, env)
     run(["bd", "update", epic, *set_metadata(trial_with(shown, ran))], main_tree, env)
     return settled
 

@@ -19,6 +19,7 @@ from pathlib import Path
 from build_notes import why_a_subject_cannot_head_a_commit
 from commands import MAIN_REF, capture, run
 from epic_reader import child_ids, shown_beads
+from land import commit_landing
 from settings_reader import Settings
 
 
@@ -86,12 +87,6 @@ def owners_of(touched: list[list[str]], final_paths: list[str]) -> dict[str, int
     for path in final_paths:
         owners.setdefault(path, len(touched) - 1)
     return owners
-
-
-def commit_landing(worktree: Path, message: str, settings: Settings) -> None:
-    """Commits what is staged in the worktree as a commit that lands on main, with the message keeping its attribution
-    trailers only when the settings say so. Every commit that lands goes through here."""
-    run(["git", "commit", "-q", "-m", settings.commit_message(message)], worktree, None)
 
 
 def commit_per_task(epic: str, branch: str, worktree: Path, main_tree: Path, settings: Settings,

@@ -28,8 +28,8 @@ from pathlib import Path
 
 import settings_reader
 import routes
-from commands import (COMMAND_TIMEOUT_SECONDS, CommandError, bd_show, env_as_factory, metadata_of, run,
-                      set_metadata)
+from commands import (COMMAND_TIMEOUT_SECONDS, CommandError, bd_show, comment_from_file, env_as_factory,
+                      metadata_of, run, set_metadata)
 
 KEY_PREFIX = "route.native."
 
@@ -53,8 +53,8 @@ def fallback(bead: str, stage: str, tier: str, mark: str, home: Path, main_tree:
     if str(metadata_of(shown).get(key) or "") == mark:
         return {"rerun": False, "why": f"the {stage} stage already fell back to {native.label} in run {mark}"}
     env = env_as_factory()
-    run(["bd", "comment", bead, f"{stage} reruns on {native.label}: the {tier} route on "
-                               f"{failed.harness} failed"], main_tree, env)
+    comment_from_file(bead, f"{stage} reruns on {native.label}: the {tier} route on {failed.harness} failed",
+                      main_tree, env)
     run(["bd", "update", bead, *set_metadata((key, mark))], main_tree, env)
     return {"rerun": True, "route": native.as_dict()}
 

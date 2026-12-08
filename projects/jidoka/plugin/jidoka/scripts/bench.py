@@ -53,8 +53,8 @@ import private_docs
 import routes
 import settings_reader
 from commands import (COMMAND_TIMEOUT_SECONDS, FACTORY_LABEL, MAIN_REF, WORKTREE_FOLDER, CommandError,
-                      env_as_caller_or_git_user, head_of, labels_of, metadata_of, parent_of, read_bead, run,
-                      worktree_list)
+                      comment_from_file, env_as_caller_or_git_user, head_of, labels_of, metadata_of, parent_of,
+                      read_bead, run, worktree_list)
 from epic_branch import branch_head
 from worktrees import check_out_submodules, hide_worktrees
 
@@ -182,7 +182,7 @@ def start(bead_id: str, main_tree: Path) -> Workspace:
          "--set-metadata", f"bench.branch={workspace.branch}",
          "--set-metadata", f"bench.worktree={workspace.worktree}",
          "--set-metadata", f"bench.start={workspace.start}"], main_tree, env)
-    run(["bd", "comment", bead.id, f"bench started at {workspace.start} on {workspace.branch}"], main_tree, env)
+    comment_from_file(bead.id, f"bench started at {workspace.start} on {workspace.branch}", main_tree, env)
     return workspace
 
 
@@ -190,7 +190,7 @@ def end(bead: str, outcome: str, main_tree: Path) -> None:
     if not outcome.strip():
         raise BenchError("the outcome is empty")
     env = env_as_caller_or_git_user(main_tree)
-    run(["bd", "comment", bead, f"bench ended: {outcome}"], main_tree, env)
+    comment_from_file(bead, f"bench ended: {outcome}", main_tree, env)
 
 
 def release(bead: str, main_tree: Path) -> None:

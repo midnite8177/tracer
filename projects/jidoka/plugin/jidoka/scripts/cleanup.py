@@ -16,8 +16,8 @@ reported files differ, or when the worktree is gone or at another head than the 
 cut again would hold none of the worker's deletions. Otherwise it commits the change as one commit, "Test cleanup",
 fast-forwards the epic branch to it under the merge lock, and with BEADS_ACTOR set to jidoka records on the epic
 `cleanup.state` (done) and `cleanup.removed`, every deletion of the epic's passes, and posts a comment that lists
-them. Validation clears `cleanup.state` when it ends red, so the next pass cleans again, and the gate comment's Tests
-removed table reads `cleanup.removed`.
+them. Validation clears `cleanup.state` when it ends red, so the next pass cleans again, and gate_items.py reads
+`cleanup.removed` for the gate comment's Tests removed table and the review guide page's.
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 import pass_support
-from commands import env_as_factory, metadata_of, read_bead, run, set_metadata
+from commands import MetadataChange, comment_from_file, env_as_factory, metadata_of, read_bead, update_metadata
 from pass_support import PassError, Stage, StageToRun, keep_every_file
 from report_text import listed_report
 from settings_reader import Settings
@@ -93,14 +93,6 @@ def removed_before(shown: dict) -> list[Removal]:
         raise CleanupError(f"the {REMOVED_KEY} metadata of the epic cannot be read: {error!r}") from error
 
 
-def removed_lines(shown: dict) -> list[str]:
-    """The gate comment's Tests removed table from the deletions the epic records, or no line when none."""
-    rows = [f"| {each.test} | {each.file} | {each.covered_by} |" for each in removed_before(shown)]
-    if not rows:
-        return []
-    return ["", "Tests removed:", "| Test | File | Covered by |", "| --- | --- | --- |", *rows]
-
-
 def to_run(epic: str, shown: dict, branch: str, settings: Settings, home: Path, main_tree: Path) -> StageToRun | None:
     """The cleanup this pass still owes, or None when it is done or the epic holds no test to clean. The worktree is
     cut again from the epic branch's head when its folder is gone."""
@@ -139,10 +131,10 @@ def settle(epic: str, branch: str, settings: Settings, home: Path, main_tree: Pa
     head = pass_support.settle_worktree(found, agrees_with_report, settings, home, main_tree).head
     kept = removed_before(shown) + removals
     env = env_as_factory()
-    run(["bd", "comment", epic, comment_of(removals, head)], main_tree, env)
-    run(["bd", "update", epic, *set_metadata((STATE_KEY, pass_support.DONE),
-                                             (REMOVED_KEY, json.dumps([each.fields() for each in kept])))],
-        main_tree, env)
+    comment_from_file(epic, comment_of(removals, head), main_tree, env)
+    update_metadata(epic, MetadataChange({STATE_KEY: pass_support.DONE,
+                                          REMOVED_KEY: json.dumps([each.fields() for each in kept])}, ()),
+                    main_tree, env)
     return Cleaned(head, removals)
 
 

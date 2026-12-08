@@ -120,9 +120,9 @@ import rules
 import t3_wake
 import tidy_trial
 from acceptance import branch_and_head_at_the_gate, moved_since_validation
-from commands import (COMMAND_TIMEOUT_SECONDS, FACTORY_LABEL, HUMAN_LABEL, MAIN_REF, CommandError, capture,
-                      env_as_git_user, labels_of, metadata_of, read_bead, run, set_metadata, unset_metadata,
-                      worktree_list)
+from commands import (COMMAND_TIMEOUT_SECONDS, FACTORY_LABEL, HUMAN_LABEL, MAIN_REF, CommandError, MetadataChange,
+                      capture, comment_from_file, env_as_git_user, labels_of, metadata_of, read_bead, run,
+                      set_metadata, unset_metadata, update_metadata, worktree_list)
 from epic_branch import branch_head, required_head
 from epic_reader import EpicReadError, recorded_branch, shown_children
 from epics import GATE_STATE_KEY, WAITING, is_closed
@@ -401,7 +401,7 @@ def turn_back(epic_id: str, refused: RebuildRefused, main_tree: Path) -> str:
     """
     comment = refused.comment(epic_id)
     env = env_as_git_user(main_tree)
-    run(["bd", "comment", epic_id, comment], main_tree, env)
+    comment_from_file(epic_id, comment, main_tree, env)
     if refused.leaves_the_gate:
         run(["bd", "update", epic_id, *unset_metadata(GATE_STATE_KEY)], main_tree, env)
         run(["bd", "label", "remove", epic_id, HUMAN_LABEL], main_tree, env)
@@ -440,8 +440,7 @@ def mark_wrong(epic_id: str, number: int, why: str, main_tree: Path) -> str:
     """Posts the human's word that the assumption the gate numbers so is wrong, on the bead that made it."""
     epic = epic_waiting(epic_id, main_tree)
     chosen = assumption(epic.id, epic.title, number, main_tree, GateError)
-    run(["bd", "comment", chosen.bead, f"{WRONG_PREFIX}{chosen.text}\n\n{why}"], main_tree,
-        env_as_git_user(main_tree))
+    comment_from_file(chosen.bead, f"{WRONG_PREFIX}{chosen.text}\n\n{why}", main_tree, env_as_git_user(main_tree))
     return f"Assumption {number} of {epic.id} is marked wrong on {chosen.bead}."
 
 
@@ -454,8 +453,8 @@ def finding_outside(epic_id: str, bead: str, main_tree: Path) -> EpicAtTheGate:
 
 def keep_finding(epic_id: str, bead: str, main_tree: Path) -> str:
     epic = finding_outside(epic_id, bead, main_tree)
-    run(["bd", "comment", bead, f"Kept open by the human at the acceptance gate of {epic.id}."], main_tree,
-        env_as_git_user(main_tree))
+    comment_from_file(bead, f"Kept open by the human at the acceptance gate of {epic.id}.", main_tree,
+                      env_as_git_user(main_tree))
     return f"{bead} stays open."
 
 
@@ -476,10 +475,10 @@ def restore_test(epic_id: str, test: str, file: str | None, home: Path, main_tre
                                     main_tree)
     kept = [each.fields() for each in removals if each != removal]
     env = env_as_git_user(main_tree)
-    run(["bd", "update", epic.id, *set_metadata((cleanup.REMOVED_KEY, json.dumps(kept)))], main_tree, env)
-    run(["bd", "comment", epic.id, f"Restored at the acceptance gate: {removal.test} ({removal.file}) is back on "
-                                   f"{epic.branch} in the commit {restored}. Validation never ran it, so the merge "
-                                   "runs the full suite again."], main_tree, env)
+    update_metadata(epic.id, MetadataChange({cleanup.REMOVED_KEY: json.dumps(kept)}, ()), main_tree, env)
+    comment_from_file(epic.id, f"Restored at the acceptance gate: {removal.test} ({removal.file}) is back on "
+                               f"{epic.branch} in the commit {restored}. Validation never ran it, so the merge "
+                               "runs the full suite again.", main_tree, env)
     return restored
 
 
@@ -489,7 +488,7 @@ def send_epic_back(epic_id: str, notes: list[str], proposals: Path, main_tree: P
     kept = gate_send_back.notes_of(notes)
     env = env_as_git_user(main_tree)
     filed = gate_send_back.file_tasks(epic.id, kept, gate_send_back.proposals_for(kept, proposals), env, main_tree)
-    run(["bd", "comment", epic.id, gate_send_back.comment_of(epic.id, filed)], main_tree, env)
+    comment_from_file(epic.id, gate_send_back.comment_of(epic.id, filed), main_tree, env)
     run(["bd", "update", epic.id, *set_metadata((DECISION_KEY, SEND_BACK)), *unset_metadata(GATE_STATE_KEY),
          *pass_ledger.restarted_pass()], main_tree, env)
     run(["bd", "label", "remove", epic.id, HUMAN_LABEL], main_tree, env)

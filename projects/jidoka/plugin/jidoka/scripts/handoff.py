@@ -103,8 +103,8 @@ import rules
 import specs
 import unrun_notes
 from bench import slug
-from commands import (COMMAND_TIMEOUT_SECONDS, FACTORY_LABEL, MAIN_REF, CommandError, bd_comments, env_as_git_user,
-                      head_of, keeping_reads, labels_of, run)
+from commands import (COMMAND_TIMEOUT_SECONDS, FACTORY_LABEL, MAIN_REF, CommandError, bd_comments, comment_from_file,
+                      env_as_git_user, head_of, keeping_reads, labels_of, run)
 from epic_branch import branch_head
 from epic_reader import BRANCH_KEY, Epic, EpicReadError, Rerun, Task, epic_of, problems_while_held
 from lap_record import FULL_TRACK, SIMPLE_TRACK
@@ -427,7 +427,7 @@ def take(bead: str, given_areas: list[str], given_tracks: list[str], wanted: Rul
     if branch_head(branch, main_tree) is None:
         run(["git", "branch", branch, MAIN_REF], main_tree, None)
     if not has_table(epic, main_tree):
-        run(["bd", "comment", epic.id, table(content, page)], main_tree, env)
+        comment_from_file(epic.id, table(content, page), main_tree, env)
     wanted.write(epic.id, home, main_tree)
     run(["bd", "label", "add", epic.id, FACTORY_LABEL], main_tree, env)
     return {"epic": epic.id, "branch": branch, "start": branch_head(branch, main_tree),

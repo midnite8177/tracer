@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import specs
-from commands import env_as_factory, metadata_of, run, set_metadata
+from commands import MetadataChange, env_as_factory, metadata_of, update_metadata
 
 RED_KEY = "acceptance.red"
 GREEN_KEY = "acceptance.green"
@@ -95,7 +95,7 @@ def passed_before_the_build(shown: dict) -> list[str]:
 
 def record(key: str, task: str, made: RecordedRun, main_tree: Path) -> None:
     """Records the run on the task under the actor jidoka."""
-    run(["bd", "update", task, *set_metadata((key, made.encoded()))], main_tree, env_as_factory())
+    update_metadata(task, MetadataChange({key: made.encoded()}, ()), main_tree, env_as_factory())
 
 
 def listed(names: list[str]) -> str:

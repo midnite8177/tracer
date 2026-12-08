@@ -30,7 +30,7 @@ from pathlib import Path
 import park
 import pause
 import routes
-from commands import env_as_factory, metadata_of, run
+from commands import comment_from_file, env_as_factory, metadata_of
 from epics import state_of
 import machine_settings
 from rules import is_map_of, is_number, is_share, is_whole, of_epic
@@ -166,10 +166,10 @@ def sync_pause(epic: str, shown: dict, reading: Reading | None, now: int, main_t
         since = waiting.since if waiting is not None else now
         pause.write(epic, pause.Pause(pause.RESERVE, since, window.resets_at, 0), main_tree)
         if waiting is None:
-            run(["bd", "comment", epic, f"Paused: the account's {window.name} window is {window.used_percent:g}% used, "
-                                        f"past its reserve of {window.reserve_percent:g}%. Nothing new starts until "
-                                        f"it resets in {left(window.resets_at - now)}."],
-                main_tree, env_as_factory())
+            comment_from_file(epic, f"Paused: the account's {window.name} window is {window.used_percent:g}% used, "
+                                    f"past its reserve of {window.reserve_percent:g}%. Nothing new starts until "
+                                    f"it resets in {left(window.resets_at - now)}.",
+                              main_tree, env_as_factory())
         return True
     if held is not None and held.cause == pause.RESERVE:
         pause.clear(epic, main_tree)

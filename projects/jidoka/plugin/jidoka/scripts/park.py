@@ -102,8 +102,8 @@ import permission_question
 import question_page
 import settings_reader
 import rules
-from commands import (COMMAND_TIMEOUT_SECONDS, FACTORY_ACTOR, HUMAN_LABEL, CommandError, bd_comments, env_as_factory,
-                      metadata_of, parent_of, read_bead, run, set_metadata, unset_metadata)
+from commands import (COMMAND_TIMEOUT_SECONDS, FACTORY_ACTOR, HUMAN_LABEL, CommandError, bd_comments, comment_from_file,
+                      env_as_factory, metadata_of, parent_of, read_bead, run, set_metadata, unset_metadata)
 from discovered import BLOCKED_PREFIX
 from report_text import parsed_report
 
@@ -424,7 +424,7 @@ def park(task: str, tries: int, comment: str, metadata: list[tuple[str, str]], m
     """Comments on the task and ends its lap parked, under the actor jidoka. The metadata of an earlier question comes
     off, so the task does not show that question again."""
     env = env_as_factory()
-    run(["bd", "comment", task, comment], main_tree, env)
+    comment_from_file(task, comment, main_tree, env)
     run(["bd", "update", task, f"--add-label={HUMAN_LABEL}", *lap_record.resting_with_tries(lap_record.PARKED, tries),
          *set_metadata(*metadata), *unset_metadata(*question_keys_unset_by(dict(metadata)))], main_tree, env)
 
@@ -485,7 +485,7 @@ def post_question(bead: str, question: Question, closing: str, extra: list[tuple
     rest. Raises QuestionError when the page cannot be written."""
     page = write_page(bead, question, home, main_tree)
     env = env_as_factory()
-    run(["bd", "comment", bead, question_comment(question, page, closing)], main_tree, env)
+    comment_from_file(bead, question_comment(question, page, closing), main_tree, env)
     metadata = {**question_metadata(question), **dict(extra)}
     run(["bd", "update", bead, f"--add-label={HUMAN_LABEL}", *resting, *set_metadata(*metadata.items()),
          *unset_metadata(*question_keys_unset_by(metadata))], main_tree, env)

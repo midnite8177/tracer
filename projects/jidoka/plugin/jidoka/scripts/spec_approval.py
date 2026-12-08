@@ -36,7 +36,8 @@ import settings_reader
 import spec_approval_page
 import spec_cases
 from commands import (COMMAND_TIMEOUT_SECONDS, FACTORY_ACTOR, HUMAN_LABEL, CommandError, bd_comments,
-                      env_as_factory, is_labeled_for_human, read_bead, run, set_metadata, unset_metadata)
+                      comment_from_file, env_as_factory, is_labeled_for_human, read_bead, run, set_metadata,
+                      unset_metadata)
 from epic_reader import EpicReadError, shown_epic
 from spec_approval_page import ProposedCase
 
@@ -99,7 +100,7 @@ def post(epic: str, raw: str, home: Path, main_tree: Path) -> dict:
     except OSError as error:
         raise SpecApprovalError(f"the spec approval page could not be written: {error}") from error
     env = env_as_factory()
-    run(["bd", "comment", epic, comment_of(epic, proposed, interface, page)], main_tree, env)
+    comment_from_file(epic, comment_of(epic, proposed, interface, page), main_tree, env)
     answers = [(APPROVE, None, APPROVE_NEXT), (ASK_BACK, None, ASK_BACK_NEXT)]
     metadata = {park.SENTENCE_KEY: sentence_of(len(proposed), name), park.OPTIONS_KEY: park.options_json_of(answers)}
     run(["bd", "update", epic, f"--add-label={HUMAN_LABEL}", *set_metadata(*metadata.items()),

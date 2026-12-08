@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import settings_reader
-from commands import CommandError, bd_comments, bd_list, env_as_factory, metadata_of, run
+from commands import CommandError, bd_comments, bd_list, comment_from_file, env_as_factory, metadata_of, run
 from epic_task import file_outside
 from report_text import ReportError, listed_report, located_texts, shortened_title
 
@@ -163,7 +163,7 @@ def settle(epic: str, problems: list[Problem], main_tree: Path) -> list[Settled]
         is_new = bead is None
         if bead is None:
             bead = file_finding(epic, problem, main_tree)
-        run(["bd", "comment", bead, problem.sighting(epic)], main_tree, env_as_factory())
+        comment_from_file(bead, problem.sighting(epic), main_tree, env_as_factory())
         settled.append(Settled(bead, problem, is_new, sightings_of(bead, main_tree)))
     return settled
 

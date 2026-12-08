@@ -39,7 +39,8 @@ import discovered
 import pass_support
 import routes
 import rules
-from commands import env_as_factory, metadata_of, read_bead, run, set_metadata
+from commands import (MetadataChange, comment_from_file, env_as_factory, metadata_of, read_bead, run,
+                      update_metadata)
 from pass_support import (MAIN_BRANCH, Committed, Narrowed, PassError, Stage, StageToRun, accepts_any_change,
                           every_file, worktree_at)
 from settings_reader import Settings
@@ -287,9 +288,9 @@ def settle_recording(epic: str, branch: str, settings: Settings, home: Path, mai
     left_out = found.narrowed.left_out
     settled = pass_support.settle_worktree(found, accepts_any_change, settings, home, main_tree)
     env = env_as_factory()
-    run(["bd", "comment", epic, settled.comment(STAGE.commit_message)], main_tree, env)
-    run(["bd", "update", epic, *set_metadata((STATE_KEY, pass_support.DONE),
-                                         (LEFT_OUT_KEY, json.dumps(left_out, separators=(",", ":"))),
-                                         *recorded(settled))], main_tree, env)
+    comment_from_file(epic, settled.comment(STAGE.commit_message), main_tree, env)
+    update_metadata(epic, MetadataChange({STATE_KEY: pass_support.DONE,
+                                          LEFT_OUT_KEY: json.dumps(left_out, separators=(",", ":")),
+                                          **dict(recorded(settled))}, ()), main_tree, env)
     discovered.file_findings(findings, epic, AREA, epic, main_tree)
     return settled

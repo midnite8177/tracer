@@ -14,8 +14,8 @@ from pathlib import Path, PurePosixPath
 import git_exclude
 import park
 import private_docs
-from commands import (HUMAN_LABEL, SCRATCH_FOLDER, NotAWholeNumber, capture, count_in, env_as_factory, head_of,
-                      metadata_of, run, set_metadata, unset_metadata)
+from commands import (HUMAN_LABEL, SCRATCH_FOLDER, NotAWholeNumber, capture, comment_from_file, count_in,
+                      env_as_factory, head_of, metadata_of, run, set_metadata, unset_metadata)
 from epic_branch import (EditedCheckout, EpicBranchLeftTheHead, fast_forward, refuse_edited_checkout,
                          required_head)
 from land import merge_locked
@@ -274,7 +274,7 @@ def park_epic(epic: str, comment: str, metadata: dict[str, str], main_tree: Path
     labeled epic always has its comment. The metadata of an earlier question that `metadata` does not set comes off,
     so the epic does not show that question again."""
     env = env_as_factory()
-    run(["bd", "comment", epic, comment], main_tree, env)
+    comment_from_file(epic, comment, main_tree, env)
     run(["bd", "update", epic, *set_metadata(*metadata.items()),
          *unset_metadata(*park.question_keys_unset_by(metadata)), f"--add-label={HUMAN_LABEL}"], main_tree, env)
 

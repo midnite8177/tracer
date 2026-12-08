@@ -75,7 +75,8 @@ import machine_settings
 import settings_reader
 import routes
 import texts
-from commands import COMMAND_TIMEOUT_SECONDS, CommandError, env_as_git_user, metadata_of, parent_of, run
+from commands import (COMMAND_TIMEOUT_SECONDS, CommandError, MetadataChange, comment_from_file, env_as_git_user,
+                      metadata_of, parent_of, run, update_metadata)
 from epic_reader import NotAnEpic, shown_epic
 from settings_reader import is_positive_whole
 
@@ -335,7 +336,7 @@ def write_settings(epic: str, wanted: dict[str, object], ceiling: LapCeiling, ma
         if held.get(name) == value and type(held.get(name)) is type(value):
             continue
         run(["bd", "update", epic, "--set-metadata", f"{KEY_PREFIX}{name}={encode(value)}"], main_tree, env)
-        run(["bd", "comment", epic, change_comment(name, value, held.get(name))], main_tree, env)
+        comment_from_file(epic, change_comment(name, value, held.get(name)), main_tree, env)
         changed[name] = value
     return changed
 
@@ -349,10 +350,10 @@ def write_guidance(epic: str, text: str, main_tree: Path) -> bool:
     if of_epic(shown).guidance == guidance:
         return False
     env = env_as_git_user(main_tree)
-    run(["bd", "update", epic, "--set-metadata", f"{GUIDANCE_KEY}={encode(guidance)}"], main_tree, env)
+    update_metadata(epic, MetadataChange({GUIDANCE_KEY: encode(guidance)}, ()), main_tree, env)
     lines = len(guidance.splitlines())
-    run(["bd", "comment", epic, f"{COMMENT_HEADING} guidance set, {lines} {'line' if lines == 1 else 'lines'}."],
-        main_tree, env)
+    comment_from_file(epic, f"{COMMENT_HEADING} guidance set, {lines} {'line' if lines == 1 else 'lines'}.",
+                      main_tree, env)
     return True
 
 

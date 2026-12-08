@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from commands import env_as_factory, run
+from commands import comment_from_file, env_as_factory
 from gate_items import API_CHANGE_PREFIX, ASSUMPTION_PREFIX
 from report_text import is_fragment, parsed_report
 
@@ -97,5 +97,5 @@ def post_notes(task: str, notes: BuildNotes, scratch: Path, main_tree: Path) -> 
     """Posts each comment of the notes on the task under the actor jidoka and removes the report."""
     env = env_as_factory()
     for comment in notes.comments:
-        run(["bd", "comment", task, comment], main_tree, env)
+        comment_from_file(task, comment, main_tree, env)
     (scratch / NOTES_REPORT).unlink(missing_ok=True)

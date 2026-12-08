@@ -239,8 +239,8 @@ import t3_turns
 import t3_wake
 from bench import BenchError
 from commands import (COMMAND_TIMEOUT_SECONDS, FACTORY_LABEL, CommandError,
-                      NotAWholeNumber, env_as_factory, keeping_reads, labels_of, metadata_of,
-                      run, set_metadata)
+                      NotAWholeNumber, comment_from_file, env_as_factory, keeping_reads, labels_of, metadata_of,
+                      set_metadata)
 from epic_branch import branch_head
 from epic_reader import (BRANCH_KEY, Epic, EpicReadError, Rerun, by_priority, epic_of, is_unclaimed,
                          problems_while_held)
@@ -713,9 +713,9 @@ def pause_on_trouble(lap: Lap, epic: Epic, cause: str, main_tree: Path) -> list[
     """
     paused = pause.meet_trouble(epic.id, cause, clock.now(), main_tree)
     if paused is not None:
-        run(["bd", "comment", epic.id, f"Paused: the {lap.stage} of {lap.task} met {pause.WORDS[cause]}. Nothing "
-                                       f"new starts until {paused.until}, the second the next retry may start, "
-                                       f"after {paused.retries} failed retries."], main_tree, env_as_factory())
+        comment_from_file(epic.id, f"Paused: the {lap.stage} of {lap.task} met {pause.WORDS[cause]}. Nothing "
+                                   f"new starts until {paused.until}, the second the next retry may start, "
+                                   f"after {paused.retries} failed retries.", main_tree, env_as_factory())
     interrupt_lap(lap, f"the {lap.stage} was cut off by {pause.WORDS[cause]}, so the factory paused",
                   "the pause ends", main_tree)
     return []

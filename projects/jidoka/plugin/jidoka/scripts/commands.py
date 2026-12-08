@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 import shutil
 import signal
@@ -18,6 +19,8 @@ from pathlib import Path
 from runner_summary import Finished
 
 COMMAND_TIMEOUT_SECONDS = 120
+WINDOWS_COMMAND_LIMIT = 32767
+NAMED_WORD_LENGTH = 40
 GIT_BASH_VARIABLE = "CLAUDE_CODE_GIT_BASH_PATH"
 # Folders above git that can be the Git for Windows root: <Git>/cmd/git.exe is one below it, <Git>/mingw64/bin/git.exe two.
 GIT_FOLDERS_ABOVE_GIT = 3
@@ -105,6 +108,22 @@ def keeping_reads() -> Iterator[None]:
         _reads = outer
 
 
+def windows_command_length(args: list[str]) -> int:
+    """The length of the command line Windows sees, in UTF-16 code units, with the quotes and backslashes it needs and
+    the NUL that ends it. A character outside the basic plane counts as two."""
+    line = subprocess.list2cmdline([str(word) for word in args])
+    return len(line.encode("utf-16-le", errors="surrogatepass")) // 2 + 1
+
+
+def refuse_if_too_long_for_windows(args: list[str]) -> None:
+    """Raises CommandError, naming the command, when its command line is longer than Windows runs."""
+    length = windows_command_length(args)
+    if length > WINDOWS_COMMAND_LIMIT:
+        name = " ".join(str(word)[:NAMED_WORD_LENGTH] for word in args[:3])
+        raise CommandError(f"{name} was not run: its command line is {length} UTF-16 code units with its closing NUL, "
+                           f"and Windows runs at most {WINDOWS_COMMAND_LIMIT}. Pass the long text in a file")
+
+
 def capture(args: list[str], cwd: Path, env: dict[str, str] | None) -> subprocess.CompletedProcess:
     """Runs the command in env, or in the inherited environment when env is None, for at most
     COMMAND_TIMEOUT_SECONDS."""
@@ -113,7 +132,9 @@ def capture(args: list[str], cwd: Path, env: dict[str, str] | None) -> subproces
 
 def capture_within(args: list[str], cwd: Path, env: dict[str, str] | None,
                    timeout_seconds: float) -> subprocess.CompletedProcess:
-    """Runs the command as `capture` does, for a step whose limit is not the usual one."""
+    """Runs the command as `capture` does, for a step whose limit is not the usual one. A command longer than Windows
+    allows is refused on every platform, so that a test on any machine catches the text that belongs in a file."""
+    refuse_if_too_long_for_windows(args)
     try:
         return subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8",
                               errors="replace", timeout=timeout_seconds)
@@ -170,14 +191,29 @@ def set_metadata(*pairs: tuple[str, object]) -> list[str]:
     return [argument for key, value in pairs for argument in ("--set-metadata", f"{key}={value}")]
 
 
-def comment_from_file(bead: str, text: str, cwd: Path, env: dict[str, str] | None) -> str:
-    """Runs `bd comment` on the bead with the text passed as `--file <path>`, as `run` does. A comment on the command
-    line counts against the operating system's limit on a command, and a review comment holds a line for every
-    finding; a file has no such limit."""
+@contextmanager
+def text_in_file(text: str, name: str) -> Iterator[Path]:
+    """Writes the text in UTF-8 to a file called `name` in a folder of its own, and gives the file's path for the length
+    of the block. A text on the command line counts against the operating system's limit on a command, and a file has
+    no such limit, so a text that can grow goes to a command this way."""
     with tempfile.TemporaryDirectory() as folder:
-        written = Path(folder) / "comment.md"
+        written = Path(folder) / name
         written.write_text(text, encoding="utf-8")
+        yield written
+
+
+def comment_from_file(bead: str, text: str, cwd: Path, env: dict[str, str] | None) -> str:
+    """Runs `bd comment` on the bead with the text passed as `--file <path>`, as `run` does, because the length of a
+    comment is not bounded. Every comment the scripts post goes through here."""
+    with text_in_file(text, "comment.md") as written:
         return run(["bd", "comment", bead, "--file", str(written)], cwd, env)
+
+
+def commit_from_file(message: str, cwd: Path) -> str:
+    """Runs a quiet `git commit` in cwd with the message passed as `-F <path>`, as `run` does, because a landing
+    message holds the epic's whole account, which grows with each pass."""
+    with text_in_file(message, "message.txt") as written:
+        return run(["git", "commit", "-q", "-F", str(written)], cwd, None)
 
 
 def unset_metadata(*keys: str) -> list[str]:
@@ -197,6 +233,38 @@ class MetadataChange:
         return MetadataChange({**self.assigned, **assigned}, (*self.removed, *removed))
 
 
+def stored_as_set_metadata_stores(value: str) -> object:
+    """The value as `--set-metadata` stores it: a JSON number, boolean or null as that, and anything else as text."""
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        return value
+    if parsed is None or isinstance(parsed, (bool, int)):
+        return parsed
+    if isinstance(parsed, float) and math.isfinite(parsed):
+        return int(parsed) if parsed.is_integer() else parsed
+    return value
+
+
+def change_made_by(arguments: list[str]) -> MetadataChange:
+    """The change that arguments from `set_metadata` and `unset_metadata` make, each value stored as `--set-metadata`
+    stores it, so that a module which returns them as arguments can have them run through `update_metadata`. Any other
+    argument raises CommandError."""
+    assigned: dict[str, object] = {}
+    removed: list[str] = []
+    words = iter(arguments)
+    for flag in words:
+        named = next(words, "")
+        if flag == "--set-metadata" and "=" in named:
+            key, _, value = named.partition("=")
+            assigned[key] = stored_as_set_metadata_stores(value)
+        elif flag == "--unset-metadata" and named:
+            removed.append(named)
+        else:
+            raise CommandError(f"{flag} {named} is no metadata argument that set_metadata or unset_metadata makes")
+    return MetadataChange(assigned, tuple(removed))
+
+
 def update_metadata(bead: str, change: MetadataChange, cwd: Path, env: dict[str, str] | None) -> str:
     """Runs `bd update` on the bead with the change, as `run` does. The values go in `--metadata @<file>`, because a
     metadata value on the command line counts against the operating system's limit on a command, and the findings of a
@@ -204,9 +272,7 @@ def update_metadata(bead: str, change: MetadataChange, cwd: Path, env: dict[str,
     refuses `--metadata` beside `--unset-metadata`, so the keys the change removes go in a second call after it."""
     printed = ""
     if change.assigned:
-        with tempfile.TemporaryDirectory() as folder:
-            written = Path(folder) / "metadata.json"
-            written.write_text(json.dumps(dict(change.assigned)), encoding="utf-8")
+        with text_in_file(json.dumps(dict(change.assigned)), "metadata.json") as written:
             printed = run(["bd", "update", bead, "--metadata", f"@{written}"], cwd, env)
     if change.removed:
         printed = run(["bd", "update", bead, *unset_metadata(*change.removed)], cwd, env)

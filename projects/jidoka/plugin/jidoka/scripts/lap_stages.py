@@ -106,8 +106,8 @@ import spec_runs
 import specs
 import t3_stage
 import targeted_tests
-from commands import (HUMAN_LABEL, SCRATCH_FOLDER, CommandError, capture, env_as_factory, metadata_of, read_bead, run,
-                      set_metadata)
+from commands import (HUMAN_LABEL, SCRATCH_FOLDER, CommandError, capture, comment_from_file, env_as_factory,
+                      metadata_of, read_bead, run, set_metadata)
 from epic_branch import EpicBranchMoved, branch_head, checked_out_branch
 from lap_outcomes import BLOCKED, DONE, NO_CHANGE, SchedulerError
 from lap_record import APP_CHECK, BRIEF_PREFIX, BUILD, FULL_TRACK, INTERRUPTED, MERGE, SPEC_CHECK, Lap, words
@@ -153,9 +153,9 @@ def interrupt_lap(lap: Lap, because: str, afterwards: str, main_tree: Path) -> N
     says why the lap ended and when its task gets a new lap.
     """
     env = env_as_factory()
-    run(["bd", "comment", lap.task, f"{INTERRUPTED_PREFIX}{because}. The worktree {lap.worktree} and the branch "
-                                    f"{lap.branch} keep the work. The task gets a new lap when {afterwards}."],
-        main_tree, env)
+    comment_from_file(lap.task, f"{INTERRUPTED_PREFIX}{because}. The worktree {lap.worktree} and the branch "
+                                f"{lap.branch} keep the work. The task gets a new lap when {afterwards}.",
+                      main_tree, env)
     run(["bd", "update", lap.task, *lap_record.resting(INTERRUPTED)], main_tree, env)
 
 
@@ -347,15 +347,15 @@ def research_done(lap: Lap, epic: str, main_tree: Path) -> list[Lap]:
         brief = ""
     if not brief:
         return count_try(lap, epic, f"the research brief {path} is missing or empty", main_tree)
-    run(["bd", "comment", lap.task, f"{BRIEF_PREFIX}{brief}"], main_tree, env_as_factory())
+    comment_from_file(lap.task, f"{BRIEF_PREFIX}{brief}", main_tree, env_as_factory())
     path.unlink(missing_ok=True)
     return [enter_stage(lap, BUILD, main_tree)]
 
 
 def start_spec_check(lap: Lap, main_tree: Path) -> list[Lap]:
     """Sends a full-track lap whose targeted tests passed to the Spec check, before the merge gate."""
-    run(["bd", "comment", lap.task, f"The targeted tests passed. The lap goes to the {words(SPEC_CHECK)}, before "
-                                    "the merge gate."], main_tree, env_as_factory())
+    comment_from_file(lap.task, f"The targeted tests passed. The lap goes to the {words(SPEC_CHECK)}, before "
+                                "the merge gate.", main_tree, env_as_factory())
     return [enter_stage(lap, SPEC_CHECK, main_tree)]
 
 
@@ -364,8 +364,8 @@ def start_checks(lap: Lap, epic: str, main_tree: Path) -> list[Lap]:
     task, else the Spec check."""
     if not holdouts.numbered_naming(lap.task, holdouts.read(epic, main_tree)):
         return start_spec_check(lap, main_tree)
-    run(["bd", "comment", lap.task, f"The targeted tests passed. The lap goes to the {words(APP_CHECK)}, then to "
-                                    f"the {words(SPEC_CHECK)}, before the merge gate."], main_tree, env_as_factory())
+    comment_from_file(lap.task, f"The targeted tests passed. The lap goes to the {words(APP_CHECK)}, then to "
+                                f"the {words(SPEC_CHECK)}, before the merge gate.", main_tree, env_as_factory())
     return [enter_stage(lap, APP_CHECK, main_tree)]
 
 
@@ -396,8 +396,8 @@ def spec_check_passed(lap: Lap, context: GateContext) -> list[Lap]:
     if not (lap.app and lap.test_filter):
         return count_try(building, context.epic, "the lap records no app and filter for its targeted tests",
                          context.main_tree)
-    run(["bd", "comment", lap.task, f"The {words(SPEC_CHECK)} passed: the diff does what the task says, and nothing "
-                                    "more."], context.main_tree, env_as_factory())
+    comment_from_file(lap.task, f"The {words(SPEC_CHECK)} passed: the diff does what the task says, and nothing "
+                                "more.", context.main_tree, env_as_factory())
     run(["bd", "update", lap.task, *arguments], context.main_tree, env_as_factory())
     spec_check.clear_report(lap.scratch)
     return through_the_gate(building, context)
@@ -524,8 +524,8 @@ def call_merge_worker(lap: Lap, epic_branch: str, why: str, then: str, main_tree
     base = branch_head(epic_branch, main_tree) or ""
     env = env_as_factory()
     called, arguments = lap_record.calling_merge_worker(lap, why, base)
-    run(["bd", "comment", lap.task, f"Merge worker called: {why}. The lap goes to the {MERGE} stage and no try is "
-                                    "counted."], main_tree, env)
+    comment_from_file(lap.task, f"Merge worker called: {why}. The lap goes to the {MERGE} stage and no try is "
+                                "counted.", main_tree, env)
     run(["bd", "update", lap.task, *arguments, *set_metadata((MERGE_THEN_KEY, then))], main_tree, env)
     return [called]
 
@@ -557,9 +557,9 @@ def reconciled(lap: Lap, context: GateContext) -> list[Lap]:
                                                   f"{lap.merge_base}, so the merge worker reconciled nothing",
                                context.main_tree)
     if merge_goes_on_to(lap, context.main_tree) == THEN_BUILD:
-        run(["bd", "comment", lap.task, f"The merge worker reconciled the lap with {context.epic_branch}. The lap goes "
-                                        f"back to the {BUILD}, which has yet to finish the task."], context.main_tree,
-            env_as_factory())
+        comment_from_file(lap.task, f"The merge worker reconciled the lap with {context.epic_branch}. The lap goes "
+                                    f"back to the {BUILD}, which has yet to finish the task.", context.main_tree,
+                          env_as_factory())
         return [enter_stage(lap, BUILD, context.main_tree)]
     commit_left_behind_work(lap, context.epic_branch)
     return through_the_tests(lap, context)
@@ -576,8 +576,8 @@ def count_red_tests(lap: Lap, epic: str, why: str, main_tree: Path) -> list[Lap]
     lap, arguments = lap_record.counting_test_failures(lap, failures)
     run(["bd", "update", lap.task, *arguments], main_tree, env)
     if failures >= TEST_FAILURES_TO_MOVE:
-        run(["bd", "comment", lap.task, f"Moved to the full track: the targeted tests failed twice in this simple "
-                                        f"lap, the last time because {why}."], main_tree, env)
+        comment_from_file(lap.task, f"Moved to the full track: the targeted tests failed twice in this simple "
+                                    f"lap, the last time because {why}.", main_tree, env)
         lap, arguments = lap_record.moving_to_full_track(lap)
         run(["bd", "update", lap.task, *arguments], main_tree, env)
     return count_try(lap, epic, why, main_tree)

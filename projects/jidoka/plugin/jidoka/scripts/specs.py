@@ -45,7 +45,8 @@ import sys
 from pathlib import Path
 
 import settings_reader
-from commands import COMMAND_TIMEOUT_SECONDS, CommandError, env_as_git_user, metadata_of, run, set_metadata
+from commands import (COMMAND_TIMEOUT_SECONDS, CommandError, MetadataChange, env_as_git_user, metadata_of, run,
+                      set_metadata, update_metadata)
 from epic_reader import Epic, EpicReadError, Rerun, epic_of
 
 SPEC_TASK_KEY = "acceptance.spec_task"
@@ -154,8 +155,8 @@ def record_specs(epic: Epic, task: str, key: str, app: str, given: list[str], ma
         raise SpecsError(f"{task} records its {other} under the app {held!r}, and the specs of a task belong to one "
                          f"app, so {named!r} is refused. Record both lists under the same app")
     if names_under(bead, key) != names or held != named:
-        run(["bd", "update", task, *set_metadata((key, encode(names)), (APP_KEY, named))], main_tree,
-            env_as_git_user(main_tree))
+        update_metadata(task, MetadataChange({key: encode(names), APP_KEY: named}, ()), main_tree,
+                        env_as_git_user(main_tree))
 
 
 def main(argv: list[str]) -> int:

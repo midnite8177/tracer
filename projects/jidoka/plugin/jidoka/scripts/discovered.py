@@ -38,7 +38,7 @@ from pathlib import Path
 
 import lap_outcomes
 import lap_record
-from commands import BeadNotCreated, bd_list, env_as_factory, run
+from commands import BeadNotCreated, bd_list, comment_from_file, env_as_factory, run
 from epic_task import FoundWork, NewTask, file_found_outside, file_task
 from report_text import optional_text, parsed_report
 
@@ -177,7 +177,7 @@ def block(task: str, tries: int, blockers: list[Filed], worktree: Path, branch: 
     for filed in blockers:
         run(["bd", "dep", "add", task, "--blocked-by", filed.bead], main_tree, env)
     waiting = "; ".join(f"{filed.bead} ({filed.finding.title})" for filed in blockers)
-    run(["bd", "comment", task, f"{BLOCKED_PREFIX}the task cannot finish without {waiting}. The worktree {worktree} "
-                                f"and the branch {branch} keep the work. The task gets a new lap once "
-                                f"{'it' if len(blockers) == 1 else 'they'} merge."], main_tree, env)
+    comment_from_file(task, f"{BLOCKED_PREFIX}the task cannot finish without {waiting}. The worktree {worktree} "
+                            f"and the branch {branch} keep the work. The task gets a new lap once "
+                            f"{'it' if len(blockers) == 1 else 'they'} merge.", main_tree, env)
     run(["bd", "update", task, *lap_record.resting_with_tries(lap_outcomes.BLOCKED, tries)], main_tree, env)

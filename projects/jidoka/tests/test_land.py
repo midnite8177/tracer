@@ -256,6 +256,16 @@ class LandingTests(LandingCase):
         self.assertTrue((self.repo / f"greeting-{self.count}-2.txt").is_file())
         self.assertIn(git(self.repo, "rev-parse", "main"), done.stdout)
 
+    def test_landing_commits_a_message_longer_than_windows_runs_on_a_command(self):
+        bead = self.new_bead("pass")
+        message = "\n".join(f"The pass {number} changed the greeting." for number in range(1500))
+        self.assertGreater(len(message), 40_000)
+
+        done = self.land(bead, message)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(message, git(self.repo, "log", "-1", "--format=%B", "main"))
+
     def test_landing_closes_the_bead_naming_the_commit_and_removes_its_worktree_and_branch(self):
         bead = self.new_bead("pass")
 

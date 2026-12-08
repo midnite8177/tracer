@@ -43,7 +43,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import settings_reader
-from commands import COMMAND_TIMEOUT_SECONDS, CommandError, env_as_git_user, metadata_of, read_bead, run
+from commands import (COMMAND_TIMEOUT_SECONDS, CommandError, MetadataChange, env_as_git_user, metadata_of, read_bead,
+                      update_metadata)
 
 HOLDOUTS_KEY = "holdouts"
 
@@ -123,8 +124,7 @@ def write(epic: str, raw: str, main_tree: Path) -> None:
         holdouts = parsed(json.loads(raw))
     except ValueError as error:
         raise HoldoutsError(f"the input is not valid JSON: {error}") from error
-    run(["bd", "update", epic, "--set-metadata", f"{HOLDOUTS_KEY}={encode(holdouts)}"], main_tree,
-        env_as_git_user(main_tree))
+    update_metadata(epic, MetadataChange({HOLDOUTS_KEY: encode(holdouts)}, ()), main_tree, env_as_git_user(main_tree))
 
 
 def main(argv: list[str]) -> int:

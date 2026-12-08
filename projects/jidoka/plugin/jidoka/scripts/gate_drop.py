@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import lap_record
-from commands import env_as_git_user, run
+from commands import comment_from_file, env_as_git_user, run
 from epic_reader import child_ids, shown_beads
 
 DROPPED_PREFIX = "Interrupted: the human dropped the epic at the acceptance gate"
@@ -23,8 +23,8 @@ def end_laps(epic: str, main_tree: Path) -> list[str]:
         lap = lap_record.open_lap(bead)
         if lap is None:
             continue
-        run(["bd", "comment", lap.task, f"{DROPPED_PREFIX}, during the {lap.stage}. The worktree {lap.worktree} and "
-                                        f"the branch {lap.branch} keep the work."], main_tree, env)
+        comment_from_file(lap.task, f"{DROPPED_PREFIX}, during the {lap.stage}. The worktree {lap.worktree} and "
+                                    f"the branch {lap.branch} keep the work.", main_tree, env)
         run(["bd", "update", lap.task, *lap_record.resting(lap_record.INTERRUPTED)], main_tree, env)
         ended.append(lap.task)
     return ended

@@ -34,7 +34,7 @@ import reserves
 import review
 import routes
 import validation_merge
-from commands import env_as_factory, metadata_of, run, set_metadata, unset_metadata
+from commands import comment_from_file, env_as_factory, metadata_of, run, set_metadata, unset_metadata
 from epic_reader import Epic
 from lap_record import APP_CHECK, BUILD, FULL_TRACK, RESEARCH, SIMPLE_TRACK, SPEC_CHECK, Lap, track_of
 from machine_settings import ANTIGRAVITY_ACCOUNT
@@ -216,11 +216,11 @@ def announce(epic: str, shown: dict, refreshed: antigravity_usage.Reading | anti
     if isinstance(refreshed, antigravity_usage.Unread):
         if refreshed.cause in announced:
             return
-        run(["bd", "comment", epic, f"No Antigravity usage reading: {refreshed.cause}. The reserves hold nothing back "
-                                    "until readings return."], main_tree, env_as_factory())
+        comment_from_file(epic, f"No Antigravity usage reading: {refreshed.cause}. The reserves hold nothing back "
+                                "until readings return.", main_tree, env_as_factory())
         run(["bd", "update", epic, *set_metadata((UNREAD_KEY, json.dumps([*announced, refreshed.cause])))], main_tree,
             env_as_factory())
     elif announced:
-        run(["bd", "comment", epic, "Antigravity usage readings are back, so the reserves hold stages back again."],
-            main_tree, env_as_factory())
+        comment_from_file(epic, "Antigravity usage readings are back, so the reserves hold stages back again.",
+                          main_tree, env_as_factory())
         run(["bd", "update", epic, *unset_metadata(UNREAD_KEY)], main_tree, env_as_factory())

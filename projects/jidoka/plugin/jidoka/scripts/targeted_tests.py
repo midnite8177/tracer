@@ -61,7 +61,8 @@ from pathlib import Path
 import routes
 import settings_reader
 import target_placeholder
-from commands import COMMAND_TIMEOUT_SECONDS, CommandError, capture, head_of, run, run_test_command
+from commands import (COMMAND_TIMEOUT_SECONDS, CommandError, capture, comment_from_file, head_of, run,
+                      run_test_command)
 from runner_summary import tests_executed
 
 TESTS_FAILED_EXIT_CODE = 3
@@ -270,7 +271,7 @@ def record(bead: str, outcome: TestOutcome, main_tree: Path, env: dict[str, str]
          "--set-metadata", f"tests.base={outcome.recorded.base}",
          "--set-metadata", f"tests.result={outcome.recorded.result}",
          "--unset-metadata", "tests.reason"], main_tree, env)
-    run(["bd", "comment", bead, outcome.comment()], main_tree, env)
+    comment_from_file(bead, outcome.comment(), main_tree, env)
 
 
 def record_none_apply(bead: str, worktree: Path, base_branch: str, reason: str) -> str:
@@ -288,8 +289,8 @@ def record_none_apply(bead: str, worktree: Path, base_branch: str, reason: str) 
          "--set-metadata", "tests.result=none",
          "--set-metadata", f"tests.reason={reason.strip()}",
          "--unset-metadata", "tests.command"], main_tree, None)
-    run(["bd", "comment", bead,
-         f"No app's targeted tests apply, with {base_branch} at {base}. Reason:\n{reason.strip()}"], main_tree, None)
+    comment_from_file(bead, f"No app's targeted tests apply, with {base_branch} at {base}. Reason:\n{reason.strip()}",
+                      main_tree, None)
     return base
 
 

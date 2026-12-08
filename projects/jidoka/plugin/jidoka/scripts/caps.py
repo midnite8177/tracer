@@ -29,7 +29,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from commands import NONE_YET, bd_show, count_in, env_as_factory, metadata_of, run, set_metadata
+from commands import NONE_YET, bd_show, comment_from_file, count_in, env_as_factory, metadata_of, run, set_metadata
 
 TRY_CAP = 3
 MERGE_TRY_CAP = 2
@@ -65,7 +65,7 @@ def count_against_cap(bead: str, number: int, cap: int, park: Callable[[], None]
         park()
         return True
     env = env_as_factory()
-    run(["bd", "comment", bead, comment], main_tree, env)
+    comment_from_file(bead, comment, main_tree, env)
     run(["bd", "update", bead, *recording], main_tree, env)
     return False
 

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import lap_record
-from commands import created_id, env_as_factory, labels_of, read_bead, run
+from commands import comment_from_file, created_id, env_as_factory, labels_of, read_bead, run
 
 DISCOVERED_FROM = "discovered-from"
 NEEDS_TRIAGE = "needs-triage"
@@ -101,5 +101,5 @@ def file_found_outside(found: FoundWork, found_in: str | None, main_tree: Path) 
     Returns the bead's id."""
     bead = file_outside(found.title, found.description(), found_in, found.labels(), main_tree)
     if found.place is not None:
-        run(["bd", "comment", bead, f"{PLACE_PREFIX}{found.place}"], main_tree, env_as_factory())
+        comment_from_file(bead, f"{PLACE_PREFIX}{found.place}", main_tree, env_as_factory())
     return bead
