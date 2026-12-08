@@ -2,11 +2,11 @@
 
 A task that makes acceptance specs pass (specs.py records them) owes two runs of exactly those specs. The red run is
 the build worker's, made before it writes code: every spec is run, a spec that fails carries the failure the worker
-expected, and a spec that already passes is recorded as passing, which the gate comment and the gate page list under
-"Acceptance specs that passed before the build" (gate_items.py). The green run is the scheduler's, made on the lap's
-head before the merge gate: every spec must pass there. Both are the task's metadata, a JSON object `{"head", "runs"}`
-with the commit the run was made on and one `{"spec", "passed", "expected"}` for each spec, under `acceptance.red` and
-`acceptance.green`. A task that makes no spec pass owes neither.
+expected, and a spec that already passes is recorded as passing, which the gate comment counts and the gate page lists
+under "Acceptance specs that passed before the build" (gate_items.py). The green run is the scheduler's, made on the
+lap's head before the merge gate: every spec must pass there. Both are the task's metadata, a JSON object
+`{"head", "runs"}` with the commit the run was made on and one `{"spec", "passed", "expected"}` for each spec, under
+`acceptance.red` and `acceptance.green`. A task that makes no spec pass owes neither.
 
 `refusal` is what the merge gate asks: it says why a lap's runs do not support the merge, or gives nothing. The module
 runs no spec; run_specs.py runs them and writes these records.

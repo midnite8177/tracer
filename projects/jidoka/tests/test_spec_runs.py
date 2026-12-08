@@ -452,7 +452,7 @@ class AcceptanceListsAlreadyPassingSpecsTests(test_gate_page.GatePageCase):
         self.assertIn(f"{task} {self.shown(task)['title']}: {ADDS}", section)
         self.assertNotIn(PAYS, section)
 
-    def test_the_gate_comment_lists_the_specs_that_passed_before_the_build(self):
+    def test_the_gate_comment_counts_the_specs_that_passed_before_the_build(self):
         epic = self.new_epic()
         task = self.new_task_under(epic)
         self.hand_off(epic, {task: "till"})
@@ -463,8 +463,8 @@ class AcceptanceListsAlreadyPassingSpecsTests(test_gate_page.GatePageCase):
 
         [comment] = [text for text in self.texts(epic) if text.startswith("Acceptance gate:")]
 
-        self.assertIn(f"Acceptance specs that passed before the build:\n- {task} {self.shown(task)['title']}: {ADDS}",
-                      comment)
+        self.assertIn("\n- 1 acceptance spec that passed before the build\n", comment)
+        self.assertNotIn(ADDS, comment)
 
     def test_the_gate_page_lists_no_such_heading_when_every_spec_failed_before_the_build(self):
         epic, task, *_ = self.epic_with_changes()

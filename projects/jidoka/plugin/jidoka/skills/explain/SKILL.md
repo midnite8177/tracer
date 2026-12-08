@@ -84,7 +84,7 @@ the rest from git, bd and the repo settings.
    build and run commands from the repo settings, and the guide's numbered
    `steps` to reach the change.
 6. **Assumptions.** Every comment on the epic or its tasks that starts with
-   `assumption:`, numbered as the gate comment numbers them, so the human
+   `assumption:`, numbered as `gate items` numbers them, so the human
    can name one to `gate wrong`; then the comments that start with
    `public API change:` and the open beads found outside the epic.
 7. **Design findings.** The open design findings in the files the epic

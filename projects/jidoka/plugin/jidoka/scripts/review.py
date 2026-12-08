@@ -34,7 +34,7 @@ that reads it from a file, because the findings of a large review can pass the l
 comment from a file for the same reason. It removes the review worktree last, so a call that failed on the way leaves
 the worktree and the reports for the next call. What `settle` did before the metadata is saved is kept in the epic's
 `review.filing`, for the head it covers: the task each large finding became, and whether the comment was posted. A call
-that runs again on that head files and posts only what the record lacks, and the save takes the record off. A finding of low confidence is never fixed: it joins the epic's `review.low`, which the gate comment lists. A finding
+that runs again on that head files and posts only what the record lacks, and the save takes the record off. A finding of low confidence is never fixed: it joins the epic's `review.low`, which the gate comment counts and the review guide page lists. A finding
 that holds `deleted` is the exception: it goes to the fix worker whatever its size and confidence.
 A small or medium finding of high or medium confidence goes to the one fix worker, as the `fix` action, kept in
 `review.fixes` until the fix settles. A large finding becomes an open task outside the epic, linked discovered-from
@@ -306,16 +306,6 @@ def stored_findings(shown: dict, key: str) -> list[Finding]:
         return [finding_of(str(each["lane"]), each, f"a finding in {key}") for each in listed]
     except (ValueError, KeyError, TypeError, ReviewError) as error:
         raise ReviewError(f"the {key} metadata of the epic cannot be read: {error!r}") from error
-
-
-def low_confidence_lines(shown: dict) -> list[str]:
-    """The gate comment's list of the review findings of low confidence, which no fix touched, or no line when
-    none."""
-    rows = [f"- {each.lane}, {each.place}: {each.title}. {each.note}"
-            for each in stored_findings(shown, LOW_KEY)]
-    if not rows:
-        return []
-    return ["", "Review findings of low confidence, which were never fixed:", *rows]
 
 
 def as_json(findings: list[Finding]) -> str:

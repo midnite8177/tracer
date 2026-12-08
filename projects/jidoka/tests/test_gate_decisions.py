@@ -8,6 +8,8 @@ sys.path.insert(0, str(HERE))
 
 import test_gate  # noqa: E402
 import test_scheduler  # noqa: E402
+import cleanup  # noqa: E402
+import gate_items  # noqa: E402
 from test_gate import GATE, git  # noqa: E402
 
 ASSUMPTION = "the total rounds half up, as the till's paper receipts do"
@@ -76,8 +78,11 @@ class GateDecisionsCase(test_gate.GateCase):
         return epic, self.metadata(epic)["factory.branch"], file
 
 
-class TheGateCommentListsTheItemsTests(GateDecisionsCase):
-    def test_the_gate_comment_numbers_each_assumption_under_the_task_whose_worker_made_it(self):
+LISTED_ON_THE_GUIDE = "The review guide page lists each of these:"
+
+
+class TheGateCommentCountsTheItemsTests(GateDecisionsCase):
+    def test_the_gate_comment_counts_the_assumptions_and_leaves_their_text_to_the_review_guide(self):
         epic, task, _ = self.handed_off()
         self.comment(task, f"assumption: {ASSUMPTION}")
         self.comment(task, "research brief: nothing to say")
@@ -85,10 +90,12 @@ class TheGateCommentListsTheItemsTests(GateDecisionsCase):
         self.build_done(epic, task)
 
         comment = self.gate_comment(epic)
-        self.assertIn(f"Assumptions:\n1. {task} {self.shown(task)['title']}: {ASSUMPTION}", comment)
+        self.assertIn(f"{LISTED_ON_THE_GUIDE}\n- 1 assumption\n", comment)
+        self.assertNotIn(ASSUMPTION, comment)
         self.assertNotIn("nothing to say", comment)
+        self.assertIn(f"/jidoka:accept {epic} writes the review guide page", comment)
 
-    def test_an_epic_with_three_hundred_long_assumptions_reaches_the_gate_with_all_of_them_in_one_comment(self):
+    def test_an_epic_with_three_hundred_long_assumptions_reaches_the_gate_with_a_short_comment_that_counts_them(self):
         epic, task, _ = self.handed_off()
         assumptions = [f"item {number}: {ASSUMPTION}{', and so on' * 30}" for number in range(1, 301)]
         for assumption in assumptions:
@@ -97,45 +104,46 @@ class TheGateCommentListsTheItemsTests(GateDecisionsCase):
         self.build_done(epic, task)
 
         comment = self.gate_comment(epic)
-        self.assertGreater(len(comment), 100_000)
         self.assertEqual("waiting", self.metadata(epic).get("gate.state"))
-        for number in (1, 150, 300):
-            self.assertIn(f"{number}. {task} {self.shown(task)['title']}: {assumptions[number - 1]}", comment)
+        self.assertIn(f"{LISTED_ON_THE_GUIDE}\n- 300 assumptions", comment)
+        self.assertLess(len(comment), 2_000)
+        self.assertNotIn("item 1:", comment)
 
-    def test_the_gate_comment_lists_each_public_api_change_a_task_records(self):
+    def test_the_gate_comment_counts_the_public_api_changes_the_tasks_record(self):
         epic, task, _ = self.handed_off()
         self.comment(task, f"public API change: {API_CHANGE}")
+        self.comment(epic, "public API change: Till.open now takes the cashier")
 
         self.build_done(epic, task)
 
-        self.assertIn(f"Public API changes:\n- {task} {self.shown(task)['title']}: {API_CHANGE}",
-                      self.gate_comment(epic))
+        comment = self.gate_comment(epic)
+        self.assertIn("\n- 2 public API changes\n", comment)
+        self.assertNotIn(API_CHANGE, comment)
 
-    def test_the_gate_comment_lists_each_open_bead_found_outside_the_epic_from_the_epic_or_its_tasks(self):
+    def test_the_gate_comment_counts_the_open_beads_found_outside_the_epic_from_the_epic_or_its_tasks(self):
         epic, task, _ = self.handed_off()
         from_task = self.create("Round the tax the same way", "--type=task", "--deps", f"discovered-from:{task}")
         from_epic = self.create("Split the till module", "--type=task", "--deps", f"discovered-from:{epic}")
         closed = self.create("Rename the till", "--type=task", "--deps", f"discovered-from:{task}")
         test_scheduler.fixture.run([self.bd, "close", closed, "--reason", "done"], self.repo)
-        elsewhere = self.create("Paint the shop", "--type=task")
+        self.create("Paint the shop", "--type=task")
 
         self.build_done(epic, task)
 
         comment = self.gate_comment(epic)
-        self.assertIn("Found outside the epic, still open:", comment)
-        self.assertIn(f"- {from_task} Round the tax the same way, found in {task}", comment)
-        self.assertIn(f"- {from_epic} Split the till module, found in {epic}", comment)
-        self.assertNotIn(closed, comment)
-        self.assertNotIn(elsewhere, comment)
+        self.assertIn("\n- 2 open beads found outside the epic\n", comment)
+        self.assertNotIn(from_task, comment)
+        self.assertNotIn(from_epic, comment)
 
-    def test_a_gate_comment_with_no_assumption_api_change_or_bead_outside_has_none_of_their_headings(self):
+    def test_a_gate_comment_with_nothing_to_count_names_the_review_guide_only_in_its_last_line(self):
         epic, task, _ = self.handed_off()
 
         self.build_done(epic, task)
 
         comment = self.gate_comment(epic)
-        for heading in ("Assumptions:", "Public API changes:", "Found outside the epic"):
-            self.assertNotIn(heading, comment)
+        self.assertNotIn(LISTED_ON_THE_GUIDE, comment)
+        self.assertTrue(comment.endswith(f"/jidoka:accept {epic} writes the review guide page and takes the "
+                                         "human's choice."), comment)
 
 
 class MarkingAnAssumptionWrongTests(GateDecisionsCase):
@@ -346,6 +354,42 @@ class ReadingTheGateItemsTests(GateDecisionsCase):
 
         self.assertEqual(1, done.returncode)
         self.assertIn("acceptance gate", done.stderr)
+
+
+class TheGateCommentStaysShortTests(unittest.TestCase):
+    """The commits and the removed tests that the gate comment lists are cut, and the cut rows are counted."""
+
+    def items_with(self, removed: int) -> gate_items.GateItems:
+        removals = [cleanup.Removal(f"test_{number}", "tests/test_till.py", "test_total") for number in range(removed)]
+        return gate_items.GateItems([], [], [], [], [], removals)
+
+    def test_the_removed_tests_are_all_listed_up_to_the_limit(self):
+        limit = gate_items.LISTED_IN_THE_COMMENT
+
+        lines = self.items_with(limit).removed_lines()
+
+        self.assertEqual(limit, sum(line.startswith("| test_") for line in lines))
+        self.assertFalse(any(line.startswith("And ") for line in lines))
+
+    def test_the_removed_tests_past_the_limit_are_counted_and_not_listed(self):
+        limit = gate_items.LISTED_IN_THE_COMMENT
+
+        lines = self.items_with(limit + 5).removed_lines()
+
+        self.assertEqual(limit, sum(line.startswith("| test_") for line in lines))
+        self.assertIn("And 5 more removed tests, which the review guide page lists.", lines)
+
+    def test_no_removed_test_leaves_no_line(self):
+        self.assertEqual([], self.items_with(0).removed_lines())
+
+    def test_the_commits_past_the_limit_are_counted_and_not_listed(self):
+        limit = gate_items.LISTED_IN_THE_COMMENT
+        commits = [f"abc{number} Change {number}" for number in range(limit + 3)]
+
+        listed = gate_items.commit_lines(commits)
+
+        self.assertEqual(limit + 1, len(listed))
+        self.assertEqual("And 3 more commits, which the review guide page lists.", listed[-1])
 
 
 if __name__ == "__main__":

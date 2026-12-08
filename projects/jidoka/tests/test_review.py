@@ -331,7 +331,7 @@ class FixWorkerTests(ReviewCase):
         self.assertIn("deleted", done.stderr)
         self.assertNotIn("review.head", self.metadata(epic))
 
-    def test_low_confidence_findings_are_never_fixed_nor_filed_and_the_gate_lists_them(self):
+    def test_low_confidence_findings_are_never_fixed_nor_filed_and_the_gate_counts_them(self):
         epic, printed = self.finish_epic_at_the_review()
         moved = self.reviewed(printed, self.FINDINGS)
 
@@ -340,10 +340,11 @@ class FixWorkerTests(ReviewCase):
         self.assertEqual(0, done.returncode, done.stderr)
         fixed = json.loads(done.stdout)
         self.assertEqual(([], []), (moved["review"]["filed"], self.lap_actions(fixed)))
+        self.assertEqual(["Unasked flag", "Split the module"],
+                         [each["title"] for each in json.loads(self.metadata(epic)["review.low"])])
         [gate] = self.gate_comments(epic)
-        self.assertIn("Unasked flag", gate)
-        self.assertIn("Split the module", gate)
-        self.assertNotIn("Echo", gate)
+        self.assertIn("\n- 2 review findings of low confidence, never fixed\n", gate)
+        self.assertNotIn("Unasked flag", gate)
 
     def test_what_the_fix_worker_changed_lands_in_one_commit_and_validation_runs(self):
         epic, printed = self.finish_epic_at_the_review()

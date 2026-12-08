@@ -90,18 +90,20 @@ the worker.
    show its message verbatim, change the file as it says, and run it
    again; the human can go on without the page.
 3. **Talk it through.** Walk the human through what the epic delivers
-   against each task's Demo line, with the page open. Show each part of
-   the gate comment in plain words: the numbered assumptions, the Tests
-   removed table, the review findings of low confidence, the public API
-   changes and the beads found outside the epic. List the hand-run tests
-   the gate comment names, and tell the human to run them before they
-   trust the commit.
+   against each task's Demo line, with the page open. The gate comment
+   only counts the assumptions, the review findings of low confidence, the
+   public API changes and the beads found outside the epic; the page lists
+   each one. Show them in plain words, with the numbered assumptions from
+   the page or from `gate items`, and the Tests removed table. Without the
+   page, `gate items` prints the assumptions and the beads found outside the
+   epic. List the hand-run tests the gate comment names, and tell the human
+   to run them before they trust the commit.
 4. **Write the small decisions.** The human can make any of these before
    the choice, each through the gate script, and each leaves the epic at
    the gate:
    - An assumption is wrong: `gate wrong <epic-id> <number> --why "<the
      human's reason>" --jidoka-home ...`, with the assumption's number from
-     the gate comment. The script posts it on the bead that recorded it.
+     the page or from `gate items`. The script posts it on the bead that recorded it.
    - A removed test should stay: `gate restore <epic-id> "<test>"
      --jidoka-home ...`, with the test as the Tests removed table names
      it. Add `--file "<file>"` when the script says two removed tests share

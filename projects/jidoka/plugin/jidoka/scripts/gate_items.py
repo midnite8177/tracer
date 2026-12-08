@@ -1,6 +1,9 @@
-"""The gate comment, and the items it lists for the human beside the commits and figures: the assumptions, the public
-API changes, the acceptance specs that passed before the build and the open beads found outside the epic. `reach_the_gate` writes the comment and puts the epic at the
-gate; the validation calls it, and the gate page lists the same commits through `merged_commits`.
+"""The gate comment, and the items the gate shows the human beside the commits and figures: the assumptions, the
+public API changes, the acceptance specs that passed before the build and the open beads found outside the epic.
+`reach_the_gate` writes the comment and puts the epic at the gate; the validation calls it. `GateItems` holds every kind
+of item the review guide page lists, the tests the test cleanup removed and the review findings of low confidence among
+them, so the comment and the page read one value. The comment counts the items, lists the first of the commits and of
+the removed tests and counts the rest, so it stays short however large the epic grows; the page lists each one.
 
 An assumption and a public API change are comments on the epic or one of its children. A comment that starts with
 `assumption:` is an assumption, as bench work posts one, and a comment that starts with `public API change:` names a
@@ -10,7 +13,8 @@ build is one that a child's red run recorded as passing, so the task did not mak
 is a bead that is not closed, has no parent, and is linked discovered-from to the epic or to one of its children; the
 review's large findings and a lap's or a pass's discovered work outside the epic are such beads.
 
-Each part is a list of lines that is empty when there is nothing to show, as the gate comment's other parts are.
+The counts and the removed tests are lists of lines that are empty when there is nothing to show, as the gate comment's
+other parts are.
 """
 from __future__ import annotations
 
@@ -31,6 +35,7 @@ GATE_COMMENT_HEADING = "Acceptance gate:"
 ASSUMPTION_PREFIX = "assumption:"
 API_CHANGE_PREFIX = "public API change:"
 CLOSED = "closed"
+LISTED_IN_THE_COMMENT = 10
 
 
 @dataclass(frozen=True)
@@ -55,26 +60,48 @@ class FoundOutside:
 
 @dataclass(frozen=True)
 class GateItems:
-    """What the gate lists about the epic's beads, read from bd in one go."""
+    """What the gate lists about the epic: the epic's beads, read from bd in one go, the review findings of low
+    confidence and the tests the test cleanup removed, which the epic records."""
     assumptions: list[Noted]
     api_changes: list[Noted]
     already_passing: list[Noted]
     outside: list[FoundOutside]
+    low_confidence: list[review.Finding]
+    removed: list[cleanup.Removal]
 
-    def lines(self) -> list[str]:
-        lines: list[str] = []
-        if self.assumptions:
-            lines += ["", "Assumptions:", *(f"{number}. {each.row()}" for number, each in
-                                             numbered(self.assumptions))]
-        if self.api_changes:
-            lines += ["", "Public API changes:", *(f"- {each.row()}" for each in self.api_changes)]
-        if self.already_passing:
-            lines += ["", "Acceptance specs that passed before the build:",
-                      *(f"- {each.row()}" for each in self.already_passing)]
-        if self.outside:
-            lines += ["", "Found outside the epic, still open:",
-                      *(f"- {each.bead} {each.title}, found in {each.found_in}" for each in self.outside)]
-        return lines
+    def count_lines(self) -> list[str]:
+        """The gate comment's counts of what the review guide page lists one by one, or no line when there is nothing
+        to count. A count keeps the comment short however many items an epic records."""
+        counts = [(len(self.assumptions), "assumption", "assumptions"),
+                  (len(self.api_changes), "public API change", "public API changes"),
+                  (len(self.low_confidence), "review finding of low confidence, never fixed",
+                   "review findings of low confidence, never fixed"),
+                  (len(self.already_passing), "acceptance spec that passed before the build",
+                   "acceptance specs that passed before the build"),
+                  (len(self.outside), "open bead found outside the epic", "open beads found outside the epic")]
+        rows = [f"- {counted(count, singular, plural)}" for count, singular, plural in counts if count]
+        if not rows:
+            return []
+        return ["", "The review guide page lists each of these:", *rows]
+
+    def removed_lines(self) -> list[str]:
+        """The gate comment's Tests removed table, cut after its first rows, or no line when none were removed."""
+        if not self.removed:
+            return []
+        table = [f"| {each.test} | {each.file} | {each.covered_by} |" for each in self.removed[:LISTED_IN_THE_COMMENT]]
+        rest = rest_line(len(self.removed), "removed tests")
+        return ["", "Tests removed:", "| Test | File | Covered by |", "| --- | --- | --- |", *table,
+                *(["", *rest] if rest else [])]
+
+
+def counted(count: int, singular: str, plural: str) -> str:
+    return f"{count} {singular if count == 1 else plural}"
+
+
+def rest_line(total: int, noun: str) -> list[str]:
+    """The line that counts what a list cut after LISTED_IN_THE_COMMENT rows leaves out, or none when it left none."""
+    left_out = total - LISTED_IN_THE_COMMENT
+    return [f"And {left_out} more {noun}, which the review guide page lists."] if left_out > 0 else []
 
 
 def numbered(assumptions: list[Noted]) -> list[tuple[int, Noted]]:
@@ -121,12 +148,12 @@ def already_passing_of(children: list[str], main_tree: Path) -> list[Noted]:
 
 
 def numbered_assumptions(epic: str, title: str, main_tree: Path) -> list[tuple[int, Noted]]:
-    """The assumptions on the epic and its children, each with the number the gate comment gives it."""
+    """The assumptions on the epic and its children, each with the number the review guide page shows."""
     return numbered(notes_of(epic, title, child_ids(epic, main_tree), main_tree)[0])
 
 
 def assumption(epic: str, title: str, number: int, main_tree: Path, error: type[Exception]) -> Noted:
-    """The assumption the gate comment numbers so; raises the caller's error when the epic has none with that number."""
+    """The assumption the gate numbers so; raises the caller's error when the epic has none with that number."""
     listed = numbered_assumptions(epic, title, main_tree)
     for each_number, each in listed:
         if each_number == number:
@@ -139,12 +166,14 @@ def outside_of(epic: str, main_tree: Path) -> list[FoundOutside]:
     return found_outside(epic, child_ids(epic, main_tree), main_tree)
 
 
-def gate_items(epic: str, title: str, main_tree: Path) -> GateItems:
-    """Reads the assumptions, the public API changes and the beads found outside the epic from bd."""
+def gate_items(epic: str, shown: dict, main_tree: Path) -> GateItems:
+    """Reads the assumptions, the public API changes and the beads found outside the epic from bd, and the review
+    findings of low confidence and the removed tests from the epic's metadata."""
     children = child_ids(epic, main_tree)
-    assumptions, api_changes = notes_of(epic, title, children, main_tree)
+    assumptions, api_changes = notes_of(epic, str(shown.get("title") or ""), children, main_tree)
     return GateItems(assumptions, api_changes, already_passing_of(children, main_tree),
-                     found_outside(epic, children, main_tree))
+                     found_outside(epic, children, main_tree), review.stored_findings(shown, review.LOW_KEY),
+                     cleanup.removed_before(shown))
 
 
 def merged_commits(branch_head: str, main_tree: Path) -> list[str]:
@@ -154,17 +183,22 @@ def merged_commits(branch_head: str, main_tree: Path) -> list[str]:
     return listed.splitlines()
 
 
+def commit_lines(commits: list[str]) -> list[str]:
+    """The gate comment's list of the commits that merged_commits gives, cut after its first lines."""
+    return [*(f"- {commit}" for commit in commits[:LISTED_IN_THE_COMMENT]), *rest_line(len(commits), "commits")]
+
+
 def reach_the_gate(epic: str, branch: str, validated_head: str, figures: list[str], hand_run: list[str],
                    main_tree: Path) -> None:
-    """Puts the epic at the acceptance gate: one comment that starts with the heading and lists the commits the epic
-    branch holds that main lacks, the validation's figures, the tests the test cleanup removed, the review's findings
-    of low confidence, the assumptions, the public API changes, the open beads found outside the epic and the
-    hand-run lines, then gate.state waiting and the human label, last, so a labeled epic always has its comment."""
+    """Puts the epic at the acceptance gate: one comment that starts with the heading and lists the first of the
+    commits the epic branch holds that main lacks, the validation's figures, the first of the tests the test cleanup
+    removed, the counts of what the review guide page lists and the hand-run lines, then gate.state waiting and the
+    human label, last, so a labeled epic always has its comment."""
     shown = bd_show(epic, main_tree)
-    notes = [*cleanup.removed_lines(shown), *review.low_confidence_lines(shown),
-             *gate_items(epic, str(shown.get("title") or ""), main_tree).lines()] if shown is not None else []
+    items = gate_items(epic, shown, main_tree) if shown is not None else None
+    notes = [*items.removed_lines(), *items.count_lines()] if items is not None else []
     lines = [f"{GATE_COMMENT_HEADING} {epic} waits for the human, on the epic branch {branch} at {validated_head}.",
-             "", "Merged into the epic branch:", *(f"- {commit}" for commit in merged_commits(validated_head, main_tree)),
+             "", "Merged into the epic branch:", *commit_lines(merged_commits(validated_head, main_tree)),
              "", *figures, *notes, *hand_run,
              "", f"{routes.slash_command('accept')} {epic} writes the review guide page and takes the human's choice."]
     park_epic(epic, "\n".join(lines), {GATE_STATE_KEY: WAITING}, main_tree)

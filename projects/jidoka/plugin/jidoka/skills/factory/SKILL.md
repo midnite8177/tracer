@@ -293,8 +293,8 @@ the printed route, native Sonnet, with the prompt of a native batch.
      and, for each spec that fails, `--expect "<spec>=<the failure it
      expects>"`. A failing spec with no `--expect` records nothing, so the
      worker reads the failures and runs the call again with them. A spec that
-     already passes is recorded as passing, and the gate comment and the gate
-     page list it under "Acceptance specs that passed before the build". A task
+     already passes is recorded as passing, the gate comment counts it and the
+     gate page lists it under "Acceptance specs that passed before the build". A task
      takes one red run, so the worker never runs it again after it has
      written code. The scheduler runs the specs green on the lap's head, and
      the merge gate refuses a lap with no red run or no green one. A task

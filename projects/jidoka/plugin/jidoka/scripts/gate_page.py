@@ -5,8 +5,8 @@
 never in the repo, and prints its path. A later run for the same epic replaces it. The epic must be open, await
 acceptance (`acceptance.awaits_acceptance`: `gate.state` waiting, or parked at the pass cap with open tasks) and
 record an epic branch that exists. The look is the stylesheet of the explain skill, inlined, and the parts are listed
-in that skill's SKILL.md. The gate comment holds the record in plain text, so the page can fall behind it and the bead
-still wins.
+in that skill's SKILL.md. The beads hold the record in plain text: the gate comment, and the comments and metadata
+whose items it counts. The page can fall behind them, and the beads still win.
 
 The guide is a JSON object the worker of the gate writes: `in_short`, a non-empty string, and optional `before` and
 `after`, strings that show an example before and after the epic; `how`, a list of short steps that explain how the
@@ -22,9 +22,10 @@ the local model or as fallen back to the native route's model, with a note on a 
 clock. What changed lists every file the epic branch changes from main, and each file opens its real diff in a unified
 or a split layout. Evidence holds the validation figures, the worktree of the epic branch, each app's build and run
 commands and the guide's steps.
-Assumptions are numbered as the gate comment numbers them, and list the public API changes and the beads found outside
-the epic after them, all read by gate_items.py. Commit message shows the message /jidoka:accept last saved beside the
-page with `gate.py message`, as gate_message.py keeps it, or says that none is proposed yet. Decide marks
+Assumptions are numbered as `gate.py items` and `gate.py wrong` number them, and list the public API changes and the
+beads found outside the epic after them, all read by gate_items.py, which also reads the tests removed and the review
+findings of low confidence. Commit message shows the message /jidoka:accept last saved beside the page with
+`gate.py message`, as gate_message.py keeps it, or says that none is proposed yet. Decide marks
 `data-jidoka-slot="decide-panel"`, where jidoka-ui draws Merge and Drop. Send back runs in /jidoka:accept.
 
 The home is --jidoka-home, else $JIDOKA_HOME, else ~/.jidoka.
@@ -44,7 +45,6 @@ from dataclasses import dataclass
 from html import escape
 from pathlib import Path
 
-import cleanup
 import design_findings
 import diff_view
 import gate_items
@@ -53,7 +53,6 @@ import page as shared
 import routes
 import settings_reader
 import recorded_validation
-import review
 import tidy
 import tidy_trial
 from acceptance import branch_and_head_at_the_gate, branch_moved_since_validation, main_moved_since_validation
@@ -114,8 +113,6 @@ class GatePage:
     apps: tuple[settings_reader.App,...]
     items: gate_items.GateItems
     open_findings: tuple[design_findings.OpenFinding, ...]
-    low_findings: tuple[review.Finding, ...]
-    removals: tuple[cleanup.Removal, ...]
     tidy_left_out: tuple[str, ...]
     trial: tuple[TrialTidyDiff, ...]
     hand_run: tuple[settings_reader.HandRunGroup,...]
@@ -233,9 +230,8 @@ def gather(epic: str, guide: Guide, home: Path, main_tree: Path) -> GatePage:
     return GatePage(epic, str(shown.get("title") or epic), branch, head, guide,
                     tuple(gate_items.merged_commits(head, main_tree)), files, evidence_lines(shown),
                     checkout_of(epic, branch, main_tree), settings.apps,
-                    gate_items.gate_items(epic, str(shown.get("title") or ""), main_tree), tuple(findings),
-                    tuple(review.stored_findings(shown, review.LOW_KEY)), tuple(cleanup.removed_before(shown)),
-                    tuple(tidy.left_out_of(shown)), trial_tidies(shown, main_tree), settings.hand_run(), cost_lines(shown),
+                    gate_items.gate_items(epic, shown, main_tree), tuple(findings), tuple(tidy.left_out_of(shown)),
+                    trial_tidies(shown, main_tree), settings.hand_run(), cost_lines(shown),
                     danger_lines(shown, branch, head, main_tree), gate_message.saved(epic, home, main_tree))
 
 
@@ -315,7 +311,7 @@ def evidence(page: GatePage) -> str:
 
 
 def assumptions(page: GatePage) -> str:
-    """The assumptions numbered as the gate comment numbers them, which `gate wrong` takes, then the public API
+    """The assumptions numbered as `gate_items.numbered` numbers them, which `gate wrong` takes, then the public API
     changes and the open beads found outside the epic."""
     items = page.items
     if not items.assumptions:
@@ -335,7 +331,7 @@ def assumptions(page: GatePage) -> str:
 
 
 def design_findings_html(page: GatePage) -> str:
-    if not page.open_findings and not page.low_findings:
+    if not page.open_findings and not page.items.low_confidence:
         return paragraph("No design finding is open in the files the epic changed, and no review finding of low "
                          "confidence was kept.")
     parts = []
@@ -343,17 +339,17 @@ def design_findings_html(page: GatePage) -> str:
         parts.append("<h3>Open in the files the epic changed</h3>\n" + bullets(
             [f"{each.bead} {each.file}: {each.title} (sightings: {each.sightings})"
              for each in page.open_findings]))
-    if page.low_findings:
+    if page.items.low_confidence:
         parts.append("<h3>Review findings of low confidence, never fixed</h3>\n" + bullets(
-            [f"{each.lane}, {each.place}: {each.title}. {each.note}" for each in page.low_findings]))
+            [f"{each.lane}, {each.place}: {each.title}. {each.note}" for each in page.items.low_confidence]))
     return "\n".join(parts)
 
 
 def tests_removed(page: GatePage) -> str:
-    if not page.removals:
+    if not page.items.removed:
         return paragraph("The test cleanup removed no test.")
     rows = "".join(f"<tr><td>{escape(each.test)}</td><td>{escape(each.file)}</td><td>{escape(each.covered_by)}</td>"
-                   "</tr>" for each in page.removals)
+                   "</tr>" for each in page.items.removed)
     return f"<table><tr><th>Test</th><th>File</th><th>Covered by</th></tr>{rows}</table>"
 
 

@@ -39,19 +39,19 @@ that records gate.landed repeats these steps.
 The other decisions leave the epic at the gate, and each refuses an epic that
 does not wait there or that landed. Each is written as the git user.
 
-`wrong <epic> <number> --why <text>` marks an assumption wrong. The gate
-comment numbers the assumptions, and the script posts the assumption and the
+`wrong <epic> <number> --why <text>` marks an assumption wrong. The review
+guide page numbers the assumptions, and the script posts the assumption and the
 human's reason on the bead that recorded it.
 
 `promote <epic> <number>` promotes the epic's holdout of that number, counted from 1 as holdouts.py counts. Landing then
 files a planning bead outside the epic, with the human label, that holds the holdout's scenario. A holdout not promoted
 retires at landing.
 
-`items <epic>` writes nothing. It prints, as JSON, what wrong, restore, promote, keep-finding and close-finding name, for
-an epic that waits at the gate: `holdouts`, each with its `number`, its `app`, its `scenario` and whether it is
-`promoted`; `assumptions`, each with its `number` in the gate comment, the `bead` that recorded it, that bead's `title` and
-its `text`; `removed`, each test the test cleanup removed, with its `file` and the test or spec that covers it
-(`covered_by`); and `outside`, each open bead found outside the epic, with its `title` and the bead it was found in
+`items <epic>` writes nothing. It prints, as JSON, what wrong, restore, promote, keep-finding and close-finding name,
+for an epic that waits at the gate: `holdouts`, each with its `number`, its `app`, its `scenario` and whether it is
+`promoted`; `assumptions`, each with its `number` on the review guide page, the `bead` that recorded it, that bead's
+`title` and its `text`; `removed`, each test the test cleanup removed, with its `file` and the test or spec that covers
+it (`covered_by`); and `outside`, each open bead found outside the epic, with its `title` and the bead it was found in
 (`found_in`). The epic is refused as the decisions refuse it.
 
 `restore <epic> <test> [--file <file>]` puts a test that the test cleanup
@@ -130,13 +130,13 @@ from gate_items import assumption, numbered_assumptions, outside_of
 from holdouts import HOLDOUTS_KEY, HoldoutsError
 from full_suite import FullSuiteFailed, run_full_suite
 from land import (FULL_SUITE_FAILED_EXIT_CODE, PARTLY_LANDED_EXIT_CODE, WAITING_ON_EDITS_EXIT_CODE, LandingError,
-                  WaitingOnEdits, acquire_lock, attempt, landing_settings, main_checkout, merge_lock,
+                  WaitingOnEdits, acquire_lock, attempt, commit_landing, landing_settings, main_checkout, merge_lock,
                   print_hand_run, refuse_bad_message, refuse_overlapping_edits, release_lock, subject)
 from open_tasks import move_open_tasks
 from pass_support import PassError
 from report_text import tail_of
 from settings_reader import Settings
-from task_commits import commit_landing, commit_per_task
+from task_commits import commit_per_task
 from worktrees import cut_detached, remove_worktree, stage_worktree, unmerged_files
 
 DECISION_KEY = "gate.decision"
@@ -566,9 +566,9 @@ def parsed_arguments(argv: list[str]) -> argparse.Namespace:
     merging.add_argument("--message", required=True, help="the commit message, which names no bead")
     listing = modes.add_parser(ITEMS, help="print the assumptions, removed tests and findings the decisions name")
     listing.add_argument("epic")
-    wrong = modes.add_parser(WRONG, help="mark an assumption the gate comment lists wrong")
+    wrong = modes.add_parser(WRONG, help="mark an assumption the review guide page lists wrong")
     wrong.add_argument("epic")
-    wrong.add_argument("number", type=int, help="the assumption's number in the gate comment")
+    wrong.add_argument("number", type=int, help="the assumption's number on the review guide page")
     wrong.add_argument("--why", required=True, help="what is wrong with it, in the human's words")
     promoting = modes.add_parser(PROMOTE, help="promote a holdout, so landing files it as a planning bead")
     promoting.add_argument("epic")

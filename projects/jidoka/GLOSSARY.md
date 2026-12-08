@@ -495,8 +495,8 @@ _Avoid_: Driver task, harness task
 The run of the acceptance specs a task makes pass, made by its build worker
 before it writes code. Each spec that fails carries the failure the worker
 expected, and a spec that already passes is recorded as passing, which the
-gate comment and the gate page list under "Acceptance specs that passed before
-the build". A task holds one red run, and a lap without one is refused
+gate comment counts and the gate page lists under "Acceptance specs that passed
+before the build". A task holds one red run, and a lap without one is refused
 at the merge gate.
 _Avoid_: Baseline run, failing run
 
