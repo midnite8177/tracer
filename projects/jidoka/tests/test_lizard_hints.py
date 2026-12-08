@@ -217,7 +217,8 @@ class DesignLaneHintsTests(test_review.ReviewCase):
         self.assertEqual("pass", moved["validation"]["result"])
         self.assertIn("human", self.shown(epic)["labels"])
         [gate] = self.gate_comments(epic)
-        self.assertIn("Lizard hint", gate)
+        self.assertIn("\n- 1 review finding of low confidence, never fixed\n", gate)
+        self.assertEqual([hint["title"]], [each["title"] for each in json.loads(self.metadata(epic)["review.low"])])
 
     def test_a_function_a_later_pass_grows_gives_no_hint_because_only_the_first_review_has_the_design_lane(self):
         epic, printed = self.finish_epic_with_a_long_function()
