@@ -152,11 +152,18 @@ def record(epic: str, recorded: RecordedValidation, headline: str, more_metadata
         env)
 
 
+def write_the_gate(epic: str, branch: str, recorded: RecordedValidation, hand_run: list[HandRunGroup],
+                   main_tree: Path) -> None:
+    """Writes the gate comment and puts the epic at the gate, with no pass counted. An epic whose gate write failed
+    after its pass was counted comes back here, so the pass is not counted twice."""
+    gate_items.reach_the_gate(epic, branch, recorded.head, recorded.figures_lines(), hand_run_lines(hand_run),
+                              main_tree)
+
+
 def reach_the_gate(epic: str, branch: str, recorded: RecordedValidation, hand_run: list[HandRunGroup],
                    main_tree: Path) -> None:
     pass_ledger.end_clean_pass(epic, main_tree)
-    gate_items.reach_the_gate(epic, branch, recorded.head, recorded.figures_lines(), hand_run_lines(hand_run),
-                              main_tree)
+    write_the_gate(epic, branch, recorded, hand_run, main_tree)
 
 
 def timeout_comment(timed_out: list[CommandRun]) -> str:

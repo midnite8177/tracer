@@ -568,6 +568,108 @@ class ValidationHoldoutsTests(ValidationHoldoutsCase):
         self.assertFalse((self.repo / ".worktrees" / f"validation-{epic}").exists())
 
 
+class ValidationRestartTests(ValidationHoldoutsCase):
+    """An epic whose holdouts passed and whose gate comment could not be written, and the manager that restarts."""
+
+    def caller_env(self, home: Path) -> dict[str, str]:
+        env = super().caller_env(home)
+        wrapper = self.root / "failing-bin"
+        return {**env, "PATH": f"{wrapper}{os.pathsep}{env['PATH']}"} if wrapper.is_dir() else env
+
+    def make_the_gate_comment_fail_once(self) -> None:
+        """Puts a bd ahead of the fake one that refuses the first comment that starts the gate comment."""
+        wrapper = self.root / "failing-bin"
+        wrapper.mkdir(exist_ok=True)
+        refused = self.root / "gate-comment-refused"
+        refused.unlink(missing_ok=True)
+        fixture.write_executable(wrapper / "bd", "\n".join([
+            f"#!{sys.executable}",
+            "import subprocess, sys",
+            "from pathlib import Path",
+            f"refused = Path({str(refused)!r})",
+            "if (sys.argv[1:2] == ['comment'] and any(each.startswith('Acceptance gate:') for each in sys.argv[2:])",
+            "        and not refused.exists()):",
+            "    refused.write_text('refused', encoding='utf-8')",
+            "    print('Error: the gate comment cannot be written', file=sys.stderr)",
+            "    sys.exit(1)",
+            f"sys.exit(subprocess.call([{self.bd!r}, *sys.argv[1:]]))",
+            ""]))
+        self.addCleanup(shutil.rmtree, wrapper, True)
+
+    def holdouts_passed_but_the_gate_failed(self) -> tuple[str, dict]:
+        """An epic whose holdouts all passed and whose gate comment was refused once; returns the epic and the action
+        that ran its holdouts."""
+        epic, _, printed = self.finish_epic_with_holdouts([SCENARIO])
+        action = self.holdouts_action_of(printed)
+        self.write_report(action, [{"holdout": 1, "verdict": "pass", "saw": ""}])
+        self.make_the_gate_comment_fail_once()
+        failed = self.report_holdouts(epic)
+        self.assertNotEqual(0, failed.returncode)
+        self.assertEqual([], self.gate_comments(epic))
+        return epic, action
+
+    def test_a_restart_after_the_gate_failed_goes_to_the_gate_and_runs_neither_the_suite_nor_the_holdouts(self):
+        epic, _ = self.holdouts_passed_but_the_gate_failed()
+
+        printed = self.next_printed(epic)
+
+        shown = self.shown(epic)
+        self.assertEqual(([], "pass"), (printed["actions"], printed["validation"]["result"]))
+        self.assertEqual(1, len(self.validation_runs_of(epic)))
+        self.assertIn("human", shown["labels"])
+        self.assertEqual("waiting", shown["metadata"].get("gate.state"))
+        self.assertEqual(1, len(self.gate_comments(epic)))
+
+    def test_the_gate_comment_after_a_restart_names_the_validated_head_and_its_figures(self):
+        epic, action = self.holdouts_passed_but_the_gate_failed()
+
+        self.next_printed(epic)
+
+        [comment] = self.gate_comments(epic)
+        self.assertIn(f"at {action['head']}.", comment)
+        self.assertIn("7 tests, 2 skipped", comment)
+
+    def test_validation_keeps_its_worktree_and_holdouts_report_until_the_gate_is_written(self):
+        epic, action = self.holdouts_passed_but_the_gate_failed()
+
+        self.assertTrue(Path(action["worktree"]).is_dir())
+        self.assertTrue(Path(action["report"]).is_file())
+
+    def test_the_worktree_goes_once_the_restart_has_written_the_gate(self):
+        epic, action = self.holdouts_passed_but_the_gate_failed()
+
+        self.next_printed(epic)
+
+        self.assertFalse(Path(action["worktree"]).exists())
+
+    def test_a_restart_counts_the_pass_that_the_failed_attempt_counted_no_second_time(self):
+        epic, _ = self.holdouts_passed_but_the_gate_failed()
+        counted = self.metadata(epic).get("review.passes")
+
+        self.next_printed(epic)
+
+        self.assertEqual(counted, self.metadata(epic).get("review.passes"))
+
+    def test_a_validation_that_passed_on_an_older_head_is_run_again(self):
+        epic, _ = self.holdouts_passed_but_the_gate_failed()
+        self.bd_here("update", epic, "--set-metadata", f"validation.head={git(self.repo, 'rev-parse', 'main')}")
+
+        printed = self.next_printed(epic)
+
+        self.assertEqual("pending", printed["validation"]["result"])
+        self.assertEqual(2, len(self.validation_runs_of(epic)))
+        self.assertEqual([], self.gate_comments(epic))
+
+    def test_a_validation_that_passed_before_main_moved_is_run_again(self):
+        epic, _ = self.holdouts_passed_but_the_gate_failed()
+        self.commit_in(self.repo, "main-moved.txt", "main moved\n")
+
+        printed = self.next_printed(epic)
+
+        self.assertEqual("pending", printed["validation"]["result"])
+        self.assertEqual(2, len(self.validation_runs_of(epic)))
+
+
 class ValidationMergeConflictTests(ValidationCase):
     """The manager's side of a validation whose merge of main conflicts: it starts the merge worker the scheduler
     prints, the worker merges main in the validation worktree, and the manager reports it."""

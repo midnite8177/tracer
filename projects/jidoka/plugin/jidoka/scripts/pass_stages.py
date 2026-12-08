@@ -22,6 +22,7 @@ import tidy_trial
 import validation_merge
 from epic_reader import Epic
 from epics import awaits_holdouts, state_of
+from recorded_validation import RecordedValidation
 from settings_reader import Settings
 
 
@@ -89,11 +90,16 @@ class PassRun:
 
 def run_pass(epic: Epic, settings: Settings, home: Path, main_tree: Path) -> PassRun:
     """Takes a finished epic through its pass in order. It runs the first stage the epic still owes, and when it owes
-    none, its validation."""
+    none, its validation, which reads the epic's recorded validation once and runs the merge worker's stage, the gate or
+    the suite by it."""
     actions = pass_stage_actions(epic, settings, home, main_tree)
     if actions:
         return PassRun(actions, None)
-    return PassRun([], holdouts_run.validate(epic.id, epic.branch, settings, home, main_tree))
+    passed = passed_validation(epic, main_tree)
+    merging = validation_to_run(epic, passed, home, main_tree)
+    if merging is not None:
+        return PassRun(merging, None)
+    return PassRun([], holdouts_run.validate(epic.id, epic.branch, passed, settings, home, main_tree))
 
 
 def holdouts_owed(epic: Epic, home: Path, main_tree: Path) -> holdouts_run.HoldoutsToRun | None:
@@ -153,10 +159,12 @@ def review_to_run(epic: Epic, settings: Settings, home: Path, main_tree: Path) -
     return reviewing.actions() if reviewing is not None else None
 
 
-def validation_owed(epic: Epic, settings: Settings, main_tree: Path) -> list[str]:
+def validation_owed(epic: Epic, passed: RecordedValidation | None) -> list[str]:
     """The workers validation may hand out. The merge worker is owed when the epic records one, and the validation
     worker when it records its holdouts as pending. Before either is recorded only a merge of main tells which comes,
-    so both are named."""
+    so both are named. An epic with a validation passed on the epic branch's head is owed none."""
+    if passed is not None:
+        return []
     if validation_merge.owes_merge(epic.shown):
         return [validation_merge.STAGE]
     if awaits_holdouts(epic.shown):
@@ -164,9 +172,20 @@ def validation_owed(epic: Epic, settings: Settings, main_tree: Path) -> list[str
     return [validation_merge.STAGE, holdouts_run.ACTION]
 
 
-def validation_to_run(epic: Epic, settings: Settings, home: Path, main_tree: Path) -> list[dict] | None:
+def validation_to_run(epic: Epic, passed: RecordedValidation | None, home: Path,
+                      main_tree: Path) -> list[dict] | None:
+    """The merge worker's action when validation owes one, and None when it owes none, as for an epic with a
+    validation passed on the epic branch's head."""
+    if passed is not None:
+        return None
     merging = validation_merge.to_run(epic.id, epic.shown, epic.branch, home, main_tree)
     return [merging.fields()] if merging is not None else None
+
+
+def passed_validation(epic: Epic, main_tree: Path) -> RecordedValidation | None:
+    """The validation the epic records as passed on its epic branch's head, read once for the call that asks. The
+    stages of validation branch on this one value."""
+    return holdouts_run.passed_on_the_head(epic.shown, epic.branch, main_tree)
 
 
 PASS_STEPS = (
@@ -174,21 +193,20 @@ PASS_STEPS = (
     PassStep(tidy_owed, tidy_to_run),
     PassStep(fix_owed, fix_to_run),
     PassStep(review_owed, review_to_run),
-    PassStep(validation_owed, validation_to_run),
 )
-"""The stages of the pass in their order, written once for what the pass owes and what it runs. A fix owed comes before
-a review, so the fix of one review is never reviewed as the next one's diff."""
+"""The stages of the pass before validation in their order, written once for what the pass owes and what it runs. A fix
+owed comes before a review, so the fix of one review is never reviewed as the next one's diff."""
 
 
 def stages_owed(epic: Epic, settings: Settings, main_tree: Path) -> list[str]:
     """The names of the stages the next call of the pass may start, cutting no worktree: those of the first step in
-    PASS_STEPS that owes any. Validation owes some whenever no step before it does. The scheduler asks for them to
-    check the reserves before the stage's worktree is cut."""
+    PASS_STEPS that owes any, else validation's. Validation owes some whenever no step before it does. The scheduler
+    asks for them to check the reserves before the stage's worktree is cut."""
     for step in PASS_STEPS:
         owed = step.owed(epic, settings, main_tree)
         if owed:
             return owed
-    return []
+    return validation_owed(epic, passed_validation(epic, main_tree))
 
 
 def pass_stage_actions(epic: Epic, settings: Settings, home: Path, main_tree: Path) -> list[dict]:

@@ -9,7 +9,10 @@ worktree. The worker lists, in
 `holdouts.py read` prints them: {"holdout", "verdict" (pass or fail), "saw"}. `saw` says what a user saw, never the
 holdout's scenario or steps, and a report whose `saw` holds a scenario is refused.
 
-A report with every holdout green goes to the gate as validation.py does. A red holdout files one task in the epic,
+A report with every holdout green goes to the gate as validation.py does. The worktree and the report stay until the
+gate is written, so a write that fails leaves them. An epic that records a validation passed on the epic branch's
+current head, with main already in it, goes to the gate on the next call and runs no stage of validation; a validation
+on an older head, or one that main has moved past, runs again. A red holdout files one task in the epic,
 for each one, with what a user saw, the track simple and the area of the holdout's app, and the epic stays out of
 the gate for the next pass. A report that is missing or unusable refuses the call and writes nothing.
 
@@ -23,6 +26,7 @@ import json
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+import acceptance
 import caps
 import holdouts
 import park
@@ -92,9 +96,33 @@ class ValidationResult:
         return self.recorded.fields(self.filed)
 
 
-def validate(epic: str, branch: str, settings: Settings, home: Path, main_tree: Path) -> ValidationResult:
+def passed_on_the_head(shown: dict, branch: str, main_tree: Path) -> RecordedValidation | None:
+    """The validation the epic records as passed on the epic branch's current head, which still holds everything main
+    holds, so that nothing validation checks has changed; None when it records none. An epic whose gate could not be
+    written after its validation passed is in this state."""
+    metadata = metadata_of(shown)
+    recorded = recorded_validation.read(metadata)
+    if recorded is None or recorded.result != PASS or acceptance.moved_since_validation(metadata, branch, main_tree):
+        return None
+    return recorded
+
+
+def reach_the_gate_after_a_pass(epic: str, branch: str, recorded: RecordedValidation, settings: Settings,
+                                main_tree: Path) -> ValidationResult:
+    """Writes the gate of an epic whose validation passed, runs no validation stage, and removes the validation
+    worktree that the failed write left."""
+    validation.write_the_gate(epic, branch, recorded, list(settings.hand_run()), main_tree)
+    remove_worktree(validation_merge.worktree_of(epic, main_tree), main_tree)
+    return ValidationResult(recorded, [], None)
+
+
+def validate(epic: str, branch: str, shown: dict, settings: Settings, home: Path, main_tree: Path) -> ValidationResult:
     """Validates the epic. An epic with holdouts whose suite is green keeps its worktree, does not reach the gate and
-    waits for its holdouts to run; any other epic is settled as validation settles it."""
+    waits for its holdouts to run; any other epic is settled as validation settles it. An epic that records a passed
+    validation on the epic branch's current head goes to the gate instead."""
+    passed = passed_on_the_head(shown, branch, main_tree)
+    if passed is not None:
+        return reach_the_gate_after_a_pass(epic, branch, passed, settings, main_tree)
     listed = holdouts.read(epic, main_tree)
     suite = validation.run_suite(epic, branch, settings, home, main_tree, bool(listed))
     if suite.kept is None:
@@ -213,9 +241,9 @@ def settle_holdouts(epic: str, branch: str, settings: Settings, home: Path, main
          + (f" The red ones are filed as {', '.join(filed)}." if filed else "")], main_tree, env)
     run(["bd", "update", epic, *recorded_validation.result_metadata(settled.result),
          *unset_metadata(HOLDOUTS_PENDING_KEY, TRIES_KEY)], main_tree, env)
-    remove_worktree(to_run.worktree, main_tree)
     if red:
         pass_ledger.end_pass(epic, main_tree)
     else:
         validation.reach_the_gate(epic, branch, settled.recorded, hand_run, main_tree)
+    remove_worktree(to_run.worktree, main_tree)
     return settled
