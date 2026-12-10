@@ -3,9 +3,10 @@
 The full suite is a list of commands, one for each app that has a test command. `run_commands` runs every command in a
 worktree, one after another, whatever an earlier command did, and gives a `CommandRun` for each: how it exited, how long
 it took, how many tests and skips its output counts, and the output itself. `run_full_suite` runs them for landing and
-the gate, and raises `FullSuiteFailed` naming the commands that failed. A command's figures come from its output, as
-the targeted tests read it: dotnet test's summary lines and unittest's "Ran N tests" and "skipped=N". Output in neither
-shape counts no tests and no skips. A change to how a suite runs or is read is made here.
+the gate, and raises `FullSuiteFailed` naming the commands that failed. Landing gives it only the commands that
+suite_choice.py chose for its diff. A command's figures come from its output, as the targeted tests read it: dotnet
+test's summary lines and unittest's "Ran N tests" and "skipped=N". Output in neither shape counts no tests and no
+skips. A change to how a suite runs or is read is made here.
 """
 from __future__ import annotations
 
@@ -52,7 +53,7 @@ class CommandRun:
 
 class FullSuiteFailed(Exception):
     def __init__(self, failures: list[CommandRun]) -> None:
-        super().__init__("the full suite failed on the branch rebased on main, so nothing landed and main is unchanged")
+        super().__init__("a suite failed on the branch rebased on main, so nothing landed and main is unchanged")
         self.failures = failures
 
 

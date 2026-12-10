@@ -487,6 +487,31 @@ class SettingsRefusalTests(OnboardingFixture, unittest.TestCase):
         apps = json.loads(self.show(self.repo).stdout)["apps"]
         self.assertEqual([3600, None, None], [app.get("suite_seconds_limit") for app in apps])
 
+    def test_stores_what_landing_chooses_suites_by_and_a_rerun_that_leaves_out_the_docs_only_globs_keeps_them(self):
+        settings = tracer_settings()
+        settings["apps"][0].update({"paths": ["src/ui/**"], "depends_on": [settings["apps"][1]["name"]]})
+        settings["docs_only"] = ["**/*.md"]
+
+        done = self.write(self.repo, settings)
+        again = self.write(self.repo, {"lap_limit": 2})
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(0, again.returncode, again.stderr)
+        stored = json.loads(self.show(self.repo).stdout)
+        self.assertEqual(["src/ui/**"], stored["apps"][0]["paths"])
+        self.assertEqual([settings["apps"][1]["name"]], stored["apps"][0]["depends_on"])
+        self.assertEqual(["**/*.md"], stored["docs_only"])
+
+    def test_refuses_an_app_that_depends_on_one_the_settings_lack_and_writes_nothing(self):
+        settings = tracer_settings()
+        settings["apps"][0].update({"depends_on": ["ghost"]})
+
+        done = self.write(self.repo, settings)
+
+        self.assertEqual(1, done.returncode)
+        self.assertIn("depends on 'ghost', and no app has that name", done.stderr)
+        self.assertEqual([], self.stored_files())
+
     def test_refuses_a_full_suite_time_limit_that_is_not_a_number_of_seconds_above_zero(self):
         for limit in (0, -5, "long", True):
             with self.subTest(limit=limit):

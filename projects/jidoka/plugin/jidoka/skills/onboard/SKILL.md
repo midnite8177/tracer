@@ -148,10 +148,24 @@ The settings:
   full-suite command run before it ends it and reports it timed out, a
   number above zero, or `null` for the default of 1800 (30 minutes). A repo
   does not hold it, so ask the user how long the slowest full suite takes
-  and record a limit above that.
+  and record a limit above that. `paths` is the list of globs of the files
+  the app owns, such as `["shop/**"]`, and `depends_on` is the list of the
+  names of the other apps it depends on. Landing reads both to run only the
+  suites of the apps a diff reaches and of the apps that depend on them,
+  directly or through another app. It runs every suite while any app has
+  no `paths`, and when a changed file matches no app, so record `paths` for
+  every app or for none. Propose `paths` from the folders the app's
+  projects, tests and scripts sit in. Propose `depends_on` from its project
+  references, package references and the files its build or tests read, and
+  ask the user to confirm both, because a missing dependency lets a landing
+  break that app unseen until its suite next runs. Leave a file every app shares,
+  such as a root build file, out of every app's `paths`, so that a change
+  to it runs every suite. Each is `null` when left out. In a glob, `*`
+  stays inside one folder and `**` crosses folders.
 - An app with no tests, such as an editor with no test project, has `null`
   for `test`, `test_target` and `test_full`, and `[]` for `hand_run`.
-  Landing says it has no tests and runs the other apps' full suites.
+  Landing says it has no tests and runs the other apps' suites. Such an app
+  still needs `paths`, and `depends_on` when it has any.
   Targeted tests refuse it until a test project exists; then run
   `/jidoka:onboard` again to record its command.
 - Each `hand_run` group has a `name`, its `exclusion` (the exact text that
@@ -195,6 +209,10 @@ The settings:
   that a checkout runs past the limit of any other git call, and then ask the
   user for a limit. Left out, it keeps its stored value, else `null`, which
   gives the checkout the limit of any other git call.
+- `docs_only`: the globs of the files whose change needs no suite at
+  landing, such as `["**/*.md"]`. It wins over an app's `paths`, so leave
+  out any file that a build or a test reads. Left out, it keeps its stored
+  value, else `[]`.
 - `moved_lines`: the exact lines to take out of `CLAUDE.local.md`.
 
 A person never reads `null`. When you offer a null value as a choice or show
@@ -202,9 +220,9 @@ one, label it by what it means: `slot_use` "No slot use: app checks take
 turns", `way_in` "No way in recorded", `build` "No build step", `run` "No run
 command", `test` "No test command", `test_full` "No extra arguments: the
 full suite is the test command", `acceptance` "No acceptance specs", `spec_command` "No way to run the
-specs". An
-app with "No test command" shows no `test_target` or `test_full` of its
-own. The word `null` appears only in the JSON you pass to `write`.
+specs", `paths` "No paths: landing runs every suite", `depends_on` "Depends
+on no other app". An app with "No test command" shows no `test_target` or
+`test_full` of its own. The word `null` appears only in the JSON you pass to `write`.
 
 The script stores no repo-wide build or full suite: the full suite is every
 app's `test` followed by its `test_full`, leaving out the apps with no test

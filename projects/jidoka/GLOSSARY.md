@@ -310,10 +310,13 @@ _Avoid_: Reject, rework, bounce, reopen
 
 **Landing**:
 Putting an accepted epic's work, or bench work, on main as one commit or
-one per task. Bench work runs the full test suite once, at landing, on the
-branch rebased on main; an epic's work is tested again if main moved since
-validation. An epic parked at its pass cap with open tasks lands too, and
-its open tasks move to a new epic that planning takes up. A landing whose
+one per task. Bench work runs its suites once, at landing, on the branch
+rebased on main: those of the apps its diff reaches and of every app that
+depends on them, or every app's when the repo settings cannot tell what the
+diff reaches. Validation always runs the full suite, and an epic's work is
+tested again if main moved since validation. An epic parked at its pass cap
+with open tasks lands too, and its open tasks move to a new epic that
+planning takes up. A landing whose
 rebuild conflicts with main, or whose full suite fails on the rebuild,
 lands nothing. The epic leaves the acceptance gate and its pass runs
 validation again, which catches up with main and brings the epic back to
@@ -1017,8 +1020,9 @@ _Avoid_: Adopt, install, enroll
 What onboarding records about one repo on one machine, in jidoka's home and
 keyed by the repo's main worktree: its build, the commands lap workers may
 run, how a lap tests and uses its slot, the lap limit, each app's build,
-run and test commands, and its hand-run tests, the paths of the repo's
-glossary and ADRs with whether the repo commits them or keeps them
+run and test commands, the files it owns, the apps it depends on and its
+hand-run tests, the files whose change needs no suite, the paths of the
+repo's glossary and ADRs with whether the repo commits them or keeps them
 private, and its rule conflicts. Private glossaries and ADRs stay at their
 paths, hidden through the repo's git exclude file, for a shared repo whose
 team has not agreed to them. A bench worktree links to the main checkout's

@@ -87,7 +87,7 @@ message, which says to run the installer, and go to step 11 with
    nothing in the tracker; start no workers; run only the test files the
    diff reaches, with an app's `test` command followed by its
    `test_target` with a filter in the placeholder, and never an app's
-   `test` command alone, because landing runs the full suite once. Tell
+   `test` command alone, because landing runs the suites once. Tell
    it that an app with no test command has no tests to run. It returns
    the files changed, the tests added, the targeted test files it ran
    with the app and filter of each run, the commands it ran with their
@@ -161,8 +161,11 @@ message, which says to run the installer, and go to step 11 with
     their OK, run `land --repo . --bead <bead-id> --branch <branch>
     --worktree <worktree> --message "<message>" --jidoka-home ...` with the
     main checkout as the cwd, because landing removes the worktree. It
-    rebases the branch on main and runs every app's full test suite there
-    before anything lands. That can take many minutes, longer than a
+    rebases the branch on main, then runs the suites of the apps the diff
+    reaches and of the apps that depend on them, before anything lands. It
+    runs every suite when the repo settings cannot tell what the diff
+    reaches. It prints which suites run, which it skips and why, and posts
+    the same text on the bead. That can take many minutes, longer than a
     command's usual time limit, so run it in the background, or with the
     longest time limit the host allows, and wait for it to exit. Never
     stop it partway.
@@ -170,14 +173,14 @@ message, which says to run the installer, and go to step 11 with
     human's uncommitted edits in main's checkout touch the bead's files.
     Name the files, wait for the human, then run the same command again.
     Exit 4 means main has the commit but a closing step failed, so run the
-    same command again. Exit 5 means the full suite failed on the
+    same command again. Exit 5 means a suite failed on the
     rebased branch and nothing landed; the output names each failing
     command. Send the output back to the builder, as in step 4, commit the
     fix, run steps 5 and 6 again, then run the same command again. Exit 1
     means it refused; show the message and go to step 11 with
     `stopped: <reason>`.
     After exit 0, 4 or 5 the output ends with the hand-run tests, the
-    groups the full suite leaves out. Show the human that list verbatim,
+    groups the suites leave out. Show the human that list verbatim,
     each group with its reason and command, because only they run them.
 11. **End.** Run `bench end <bead-id> "<outcome>"`, such as `landed as
     <sha>`, or `stopped: <reason>` when the work stopped.

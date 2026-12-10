@@ -48,6 +48,8 @@ APP_KINDS = ["program", "library"]
 BUILT_IN_COMMANDS_FILE = "built_in_commands.json"
 RULE_CONFLICTS = "rule_conflicts"
 COMMIT_ATTRIBUTION = "commit_attribution"
+DOCS_ONLY = "docs_only"
+A_LIST_OF_GLOBS = "a list of globs relative to the repo root, such as src/**"
 RULE_CONFLICT_KEYS = ["repo_rule", "written_in", "overrules"]
 WORD = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 NOT_A_PLAIN_PATH = re.compile(r"[*?\[\]{}<>$~=:|&;()]|\.\.")
@@ -99,7 +101,9 @@ class App:
     the name of each spec the app holds, one to a line, which spec_command cannot do. spec_seconds_limit
     is how many seconds a validation's run of the app's specs may take before acceptance shows the slowest specs and
     a design finding names the protocol driver. suite_seconds_limit is how many seconds a run of the app's full-suite
-    command may take before validation ends it and reports it timed out; None means the default."""
+    command may take before validation ends it and reports it timed out; None means the default. paths holds the globs
+    of the files the app owns, empty when the settings do not say, and depends_on the names of the apps it depends on;
+    suite_choice.py reads both to choose the suites a landing runs."""
     name: str
     kind: str | None
     build: str | None
@@ -114,6 +118,8 @@ class App:
     spec_list: str | None
     spec_seconds_limit: float | None
     suite_seconds_limit: float | None
+    paths: tuple[str, ...]
+    depends_on: tuple[str, ...]
     hand_run: tuple[HandRun, ...]
 
     @property
@@ -163,7 +169,8 @@ class Settings:
     out from the apps each time they are asked for, so a change to an app's test command reaches every script at
     once. commit_attribution is True only when the settings say so, so a repo with no such setting drops the
     attribution trailers from the commits it lands. submodule_seconds_limit is how long a new worktree's submodule
-    checkout may run, or None for the limit of any other git call."""
+    checkout may run, or None for the limit of any other git call. docs_only holds the globs of the files whose change
+    needs no suite at landing."""
     path: Path
     apps: tuple[App, ...]
     app_problems: dict[str, tuple[str, ...]]
@@ -174,6 +181,7 @@ class Settings:
     private_docs: tuple[str, ...]
     commit_attribution: bool
     submodule_seconds_limit: float | None
+    docs_only: tuple[str, ...]
 
     def find_app(self, name: str) -> App | None:
         """The first app that has the name, or None when none has it."""
@@ -219,8 +227,8 @@ class Settings:
 
     def untested_apps_named_in(self, texts: Iterable[str]) -> tuple[str, ...]:
         """The apps with no test command whose name one of the texts holds as a whole word, in app order. A bead
-        names the apps its work changes in its title and description, and the settings give an app no folder to
-        match a diff against."""
+        names the apps its work changes in its title and description, and an app's entry may hold no paths to match a
+        diff against."""
         return names_held_by(self.untested_apps(), texts)
 
     def missing_command_paths(self, repo: Path) -> tuple[MissingPath, ...]:
@@ -427,6 +435,23 @@ def is_repo_path(value: object) -> bool:
     return not path.is_absolute() and ".." not in path.parts and str(path) != "."
 
 
+def is_repo_glob(value: object) -> bool:
+    """True for a glob that can match a path as git prints it, which never starts with ./ or ends in a slash."""
+    return is_repo_path(value) and not value.startswith("./") and not value.endswith("/")
+
+
+def is_list_of_globs(value: object) -> bool:
+    return isinstance(value, list) and all(map(is_repo_glob, value))
+
+
+def globs_of(value: object) -> tuple[str, ...]:
+    return tuple(value) if is_list_of_globs(value) else ()
+
+
+def names_of(value: object) -> tuple[str, ...]:
+    return tuple(each for each in list_of(value) if is_text(each))
+
+
 def text_of(value: object) -> str | None:
     return value if is_text(value) else None
 
@@ -570,6 +595,20 @@ def seconds_limit_problems(label: str, key: str, app: dict) -> list[str]:
     if limit is None or is_positive_number(limit):
         return []
     return [f"{label} has a {key} that is neither a number of seconds above zero nor null"]
+
+
+def paths_problems(label: str, key: str, app: dict) -> list[str]:
+    paths = app.get(key)
+    if paths is None or (paths and is_list_of_globs(paths)):
+        return []
+    return [f"{label} has {key} that are neither {A_LIST_OF_GLOBS} nor null"]
+
+
+def depends_on_problems(label: str, key: str, app: dict) -> list[str]:
+    names = app.get(key)
+    if names is None or (isinstance(names, list) and all(map(is_text, names))):
+        return []
+    return [f"{label} has a {key} that is neither a list of app names nor null"]
 
 
 TEST_KEYS = ("test", "test_target", "test_full")
@@ -717,10 +756,24 @@ def apps_problems(apps: object) -> list[str]:
     repeated = sorted({name for name in names if isinstance(name, str) and names.count(name) > 1})
     if repeated:
         problems.append(f"more than one app is named {', '.join(repeated)}")
+    problems += dependency_problems([app for app in apps if isinstance(app, dict)])
     if not any(isinstance(app, dict) and is_text(app.get("build")) for app in apps):
         problems.append("no app has a build command, so the repo has no build")
     if not any(isinstance(app, dict) and is_text(app.get("test")) for app in apps):
         problems.append("no app has a test command, so the repo has no full suite")
+    return problems
+
+
+def dependency_problems(apps: list[dict]) -> list[str]:
+    """The names under depends_on that are the app's own or no app's. Two apps may depend on each other."""
+    known = {name for app in apps if is_text(name := app.get("name"))}
+    problems = []
+    for app in apps:
+        for name in names_of(app.get("depends_on")):
+            if name == app.get("name"):
+                problems.append(f"app {name!r} depends on itself")
+            elif name not in known:
+                problems.append(f"app {app.get('name')!r} depends on {name!r}, and no app has that name")
     return problems
 
 
@@ -800,6 +853,8 @@ REPO_KEYS: dict[str, RepoKey] = {
                                      (Reading("submodule_seconds_limit",
                                               lambda stored: limit_of(stored.get(SUBMODULE_SECONDS_LIMIT))),),
                                      False),
+    DOCS_ONLY: RepoKey(must_be(is_list_of_globs, A_LIST_OF_GLOBS), [],
+                       (Reading("docs_only", lambda stored: globs_of(stored.get(DOCS_ONLY))),), False),
 }
 GIVEN_KEYS = [key for key, spec in REPO_KEYS.items() if spec.default is GIVEN]
 DEFAULTS = {key: spec.default for key, spec in REPO_KEYS.items() if spec.default is not GIVEN}
@@ -831,6 +886,8 @@ APP_KEYS: dict[str, AppKey] = {
     "spec_list": AppKey(spec_command_problems, None, text_of),
     "spec_seconds_limit": AppKey(seconds_limit_problems, None, limit_of),
     "suite_seconds_limit": AppKey(seconds_limit_problems, None, limit_of),
+    "paths": AppKey(paths_problems, (), globs_of),
+    "depends_on": AppKey(depends_on_problems, (), names_of),
     "test": AppKey(given_text_or_null("the app has no test command", "text"), None, text_of),
     "test_target": AppKey(given_text_or_null("the app has no test command or its test takes no filter", "text"),
                           None, text_of),

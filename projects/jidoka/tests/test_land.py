@@ -547,7 +547,7 @@ class RecordedTestsAndSettingsTests(LandingCase):
         done = self.land(bead, MESSAGE)
 
         self.assertEqual(0, done.returncode, done.stderr)
-        self.assertIn("No tests for shop: it has no test command, so the full suite skips it.",
+        self.assertIn("No tests for shop: it has no test command, so landing runs no suite for it.",
                       done.stdout.splitlines())
         self.assertEqual(["kiosk"], [run["suite"] for run in self.suite_runs_of(bead)])
 
@@ -644,6 +644,119 @@ class FullSuiteTests(LandingCase):
         self.assert_nothing_landed(bead, head)
 
 
+class ChosenSuiteTests(LandingCase):
+    """Landing in a repo whose settings say which files each app owns. The kiosk depends on the shop, and the till on
+    the kiosk."""
+
+    @classmethod
+    def apps(cls) -> list[dict]:
+        shop, kiosk = super().apps()
+        return [{**shop, "paths": ["shop/**"]},
+                {**kiosk, "paths": ["kiosk/**"], "depends_on": ["shop"]},
+                {**kiosk, "name": "till", "test": cls.suite_command("till"), "paths": ["till/**"],
+                 "depends_on": ["kiosk"]},
+                {**kiosk, "name": "editor", "test": cls.suite_command("editor"), "paths": ["editor/**"]}]
+
+    @classmethod
+    def write_settings(cls) -> None:
+        fixture.write_repo_settings(cls.repo, cls.home, {
+            "lap_test_scope": "targeted", "worker_commands": [], "slot_use": None, "lap_limit": 3,
+            "apps": cls.apps(), "docs_only": ["**/*.md", "greeting-*.txt"]})
+
+    def bead_that_changes(self, *paths: str) -> Bead:
+        """A bead whose branch adds the paths, beside the greeting files, which are docs in this repo."""
+        bead = self.new_bead("pass")
+        for path in paths:
+            file = bead.worktree / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(f"{bead.branch}\n", encoding="utf-8")
+        if paths:
+            fixture.git_commit_all(bead.worktree, "Change the apps")
+        return bead
+
+    def comments(self, bead: Bead) -> list[str]:
+        return [each["text"] for each in json.loads(fixture.run([self.bd, "comments", bead.id, "--json"], self.repo))]
+
+    def assert_landed_with(self, bead: Bead, suites: list[str], account: list[str]) -> None:
+        done = self.land(bead, MESSAGE)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(suites, [run["suite"] for run in self.suite_runs_of(bead)])
+        self.assertEqual([*account, *(f"running: {self.suite_command(suite)}" for suite in suites),
+                          git(self.repo, "rev-parse", "main")], done.stdout.splitlines())
+        self.assertEqual(["\n".join(account)], [text.rstrip("\n") for text in self.comments(bead)])
+
+    def test_landing_runs_the_suites_of_the_apps_the_diff_reaches_and_of_their_dependents_and_records_the_choice(self):
+        self.assert_landed_with(
+            self.bead_that_changes(f"shop/a-{self.count}.py"), ["shop", "kiosk", "till"],
+            ["Landing runs the suites of the apps the diff reaches.", "",
+             "- Runs shop: the diff changes its files",
+             "- Runs kiosk: it depends on shop",
+             "- Runs till: it depends on shop",
+             "- Skips editor: the diff changes no file of it or of an app it depends on"])
+
+    def test_landing_runs_every_suite_when_a_changed_file_matches_no_app(self):
+        unowned = f"build-{self.count}.props"
+        self.assert_landed_with(
+            self.bead_that_changes(f"editor/b-{self.count}.py", unowned),
+            ["shop", "kiosk", "till", "editor"],
+            [f"Landing runs every suite, because no app's paths match {unowned}.", "",
+             "- Runs: shop, kiosk, till, editor"])
+
+    def test_landing_runs_no_suite_for_a_diff_that_changes_only_docs(self):
+        skipped = "the diff changes no file of it or of an app it depends on"
+        self.assert_landed_with(
+            self.bead_that_changes(f"shop/notes-{self.count}.md"), [],
+            ["Landing runs no suite, because the diff reaches no app that has one.", "",
+             *(f"- Skips {app}: {skipped}" for app in ("shop", "kiosk", "till", "editor"))])
+
+    def test_files_that_main_gained_since_the_branch_left_it_reach_no_app(self):
+        bead = self.bead_that_changes(f"editor/c-{self.count}.py")
+        (self.repo / "shop").mkdir(exist_ok=True)
+        self.move_main(f"shop/other-{self.count}.py", "other work\n")
+
+        done = self.land(bead, MESSAGE)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(["editor"], [run["suite"] for run in self.suite_runs_of(bead)])
+
+    def test_a_file_moved_from_one_app_to_another_reaches_both(self):
+        (self.repo / "shop").mkdir(exist_ok=True)
+        moved = f"moved-{self.count}.py"
+        self.move_main(f"shop/{moved}", "a file long enough for git to see the move\n")
+        bead = self.bead_that_changes()
+        (bead.worktree / "editor").mkdir(exist_ok=True)
+        git(bead.worktree, "mv", f"shop/{moved}", f"editor/{moved}")
+        fixture.git_commit_all(bead.worktree, "Move the file")
+
+        done = self.land(bead, MESSAGE)
+
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(["shop", "kiosk", "till", "editor"], [run["suite"] for run in self.suite_runs_of(bead)])
+
+    def test_a_chosen_suite_that_fails_lands_nothing(self):
+        bead = self.bead_that_changes(f"shop/d-{self.count}.py")
+        head = git(self.repo, "rev-parse", "main")
+        self.fail_suite(bead, "till", 1)
+
+        done = self.land(bead, MESSAGE)
+
+        self.assertEqual(FULL_SUITE_FAILED_EXIT_CODE, done.returncode, done.stderr)
+        self.assertIn("till suite output 1", done.stderr)
+        self.assert_nothing_landed(bead, head)
+
+    def test_a_choice_that_cannot_be_recorded_on_the_bead_stops_the_landing_before_any_suite_runs(self):
+        bead = self.bead_that_changes(f"shop/e-{self.count}.py")
+        head = git(self.repo, "rev-parse", "main")
+        self.put_bd_in_front("comment", False)
+
+        done = self.land(bead, MESSAGE)
+
+        self.assertEqual(1, done.returncode, done.stderr)
+        self.assertEqual([], self.suite_runs_of(bead))
+        self.assert_nothing_landed(bead, head)
+
+
 class HandRunTests(LandingCase):
     @classmethod
     def apps(cls) -> list[dict]:
@@ -737,6 +850,10 @@ class HandRunTests(LandingCase):
                 self.assertNotIn("window tests", done.stdout + done.stderr)
 
 
+EVERY_SUITE_WITHOUT_PATHS = ["Landing runs every suite, because editor has no paths in the repo settings.", "",
+                             "- Runs: shop, kiosk"]
+
+
 class UntestedAppTests(LandingCase):
     @classmethod
     def apps(cls) -> list[dict]:
@@ -752,8 +869,9 @@ class UntestedAppTests(LandingCase):
 
         self.assertEqual(0, done.returncode, done.stderr)
         self.assertEqual(["shop", "kiosk"], [run["suite"] for run in self.suite_runs_of(bead)])
-        self.assertEqual(["No tests for editor: it has no test command, so the full suite skips it.",
-                          "No tests for help-pages: it has no test command, so the full suite skips it.",
+        self.assertEqual(["No tests for editor: it has no test command, so landing runs no suite for it.",
+                          "No tests for help-pages: it has no test command, so landing runs no suite for it.",
+                          *EVERY_SUITE_WITHOUT_PATHS,
                           f"running: {self.suite_command('shop')}",
                           f"running: {self.suite_command('kiosk')}",
                           git(self.repo, "rev-parse", "main")], done.stdout.splitlines())
@@ -764,7 +882,8 @@ class UntestedAppTests(LandingCase):
         done = self.land(bead, MESSAGE)
 
         self.assertEqual(0, done.returncode, done.stderr)
-        self.assertEqual(["No tests for editor: it has no test command, so the full suite skips it.",
+        self.assertEqual(["No tests for editor: it has no test command, so landing runs no suite for it.",
+                          *EVERY_SUITE_WITHOUT_PATHS,
                           f"running: {self.suite_command('shop')}",
                           f"running: {self.suite_command('kiosk')}",
                           git(self.repo, "rev-parse", "main")], done.stdout.splitlines())
@@ -777,7 +896,8 @@ class UntestedAppTests(LandingCase):
         done = self.land(bead, MESSAGE)
 
         self.assertEqual(0, done.returncode, done.stderr)
-        self.assertEqual(["No tests for help-pages: it has no test command, so the full suite skips it.",
+        self.assertEqual(["No tests for help-pages: it has no test command, so landing runs no suite for it.",
+                          *EVERY_SUITE_WITHOUT_PATHS,
                           f"running: {self.suite_command('shop')}",
                           f"running: {self.suite_command('kiosk')}",
                           git(self.repo, "rev-parse", "main")], done.stdout.splitlines())

@@ -34,6 +34,10 @@ shows the slowest specs and a design finding names the protocol driver. It is a 
 left out is null.
 An app's "suite_seconds_limit" is how many seconds a validation lets the app's full-suite command run before it ends
 the command and reports it timed out. It is a number above zero or null, and null means 1800 seconds.
+An app's "paths" lists the globs of the files it owns, relative to the repo root, and its "depends_on" the names of the
+other apps it depends on. Landing reads both to run only the suites its diff reaches, as suite_choice.py says, and runs
+every suite while any app has no paths. Each is a list or null, and a key left out is null. The script refuses an empty
+"paths", and a "depends_on" that names the app itself or no app.
 The script appends nothing to a command, so the person onboarding writes
 each hand-run group's exclusion into both commands, and the script refuses
 a group whose exclusion either command lacks.
@@ -63,6 +67,9 @@ drops them. Left out, it keeps the stored value, else false. It is true or false
 "submodule_seconds_limit" is how many seconds the submodule checkout of a new worktree may run before it is
 refused, a number above zero or null. Every other git call keeps its usual limit, and null gives the checkout
 that limit too. Left out, it keeps the stored value, else null.
+
+"docs_only" lists the globs of the files whose change needs no suite at landing, whichever app's paths match them too.
+Left out, it keeps the stored list, else [].
 
 "rule_conflicts" lists the repo's rules that overrule jidoka's session rules.
 Each one quotes the repo's rule as "repo_rule", names the file that says it,

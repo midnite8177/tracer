@@ -22,21 +22,21 @@ def stored_app(**changes) -> dict:
     app = {"name": "tool", "kind": "program", "way_in": "run tool", "build": "make", "run": "./tool",
            "test": "pytest", "test_full": "-q", "test_target": "-k", "hand_run": [], "acceptance": "specs",
            "spec_command": "pytest specs", "spec_target": "-k <spec>", "spec_seconds_limit": 12.5,
-           "suite_seconds_limit": 3600}
+           "suite_seconds_limit": 3600, "paths": ["tool/**"], "depends_on": []}
     return {**app, **changes}
 
 
 class AppsOfTests(unittest.TestCase):
     def test_gives_every_field_of_an_app_the_settings_hold(self):
         group = {"name": "slow", "exclusion": "-m slow", "command": "pytest -m slow", "reason": "it takes minutes"}
-        settings = {"apps": [stored_app(hand_run=[group], spec_list="pytest specs --collect-only -q")]}
+        settings = {"apps": [stored_app(depends_on=["other"], hand_run=[group], spec_list="pytest specs --collect-only -q")]}
 
         self.assertEqual(
             [App(name="tool", kind="program", build="make", run="./tool", test="pytest", test_full="-q",
                  test_target="-k", way_in="run tool", acceptance="specs",
                  spec_command="pytest specs", spec_target="-k <spec>", spec_list="pytest specs --collect-only -q",
                  spec_seconds_limit=12.5,
-                 suite_seconds_limit=3600.0,
+                 suite_seconds_limit=3600.0, paths=("tool/**",), depends_on=("other",),
                  hand_run=(HandRun(name="slow", exclusion="-m slow", command="pytest -m slow",
                                    reason="it takes minutes"),))],
             apps_of(settings))
@@ -45,28 +45,28 @@ class AppsOfTests(unittest.TestCase):
         settings = {"apps": [stored_app(build=None, run=None, test=None, test_full=None, test_target=None,
                                         way_in=None, acceptance=None, spec_command=None,
                                         spec_target=None, spec_seconds_limit=None,
-                                        suite_seconds_limit=None)]}
+                                        suite_seconds_limit=None, paths=None, depends_on=None)]}
 
         self.assertEqual(
             [App(name="tool", kind="program", build=None, run=None, test=None, test_full=None, test_target=None,
                  way_in=None, acceptance=None, spec_command=None, spec_target=None, spec_list=None,
-                 spec_seconds_limit=None, suite_seconds_limit=None, hand_run=())],
+                 spec_seconds_limit=None, suite_seconds_limit=None, paths=(), depends_on=(), hand_run=())],
             apps_of(settings))
 
     def test_reads_what_an_app_holds_wrongly_as_what_it_lacks(self):
         group = {"name": "slow", "exclusion": 5, "command": None}
         settings = {"apps": [{"name": 5, "kind": 5, "build": " ", "run": [], "spec_seconds_limit": "slow",
-                              "suite_seconds_limit": True, "hand_run": [group, "stray"]},
+                              "suite_seconds_limit": True, "paths": ["/abs"], "depends_on": "tool", "hand_run": [group, "stray"]},
                              {"hand_run": "slow"}]}
 
         self.assertEqual(
             [App(name="5", kind=None, build=None, run=None, test=None, test_full=None, test_target=None,
                  way_in=None, acceptance=None, spec_command=None, spec_target=None, spec_list=None,
-                 spec_seconds_limit=None, suite_seconds_limit=None,
+                 spec_seconds_limit=None, suite_seconds_limit=None, paths=(), depends_on=(),
                  hand_run=(HandRun(name="slow", exclusion="5", command="", reason=""),)),
              App(name="", kind=None, build=None, run=None, test=None, test_full=None, test_target=None,
                  way_in=None, acceptance=None, spec_command=None, spec_target=None, spec_list=None,
-                 spec_seconds_limit=None, suite_seconds_limit=None, hand_run=())],
+                 spec_seconds_limit=None, suite_seconds_limit=None, paths=(), depends_on=(), hand_run=())],
             apps_of(settings))
 
     def test_keeps_the_order_of_the_apps_and_leaves_out_an_entry_that_is_not_an_object(self):
@@ -126,6 +126,7 @@ def stored_settings(**changes) -> dict:
 
 NO_TESTS = "an app with no test command has null for test, test_target and test_full, and [] for hand_run"
 IN_THE_REPO = "a path inside the repo, relative to its root"
+GLOBS = "a list of globs relative to the repo root, such as src/**"
 
 
 def problems_of_entry(**changes) -> list[str]:
@@ -140,7 +141,7 @@ class ProblemsInTests(unittest.TestCase):
             glossary="GLOSSARY.md", adrs="docs/adr", glossary_and_adrs="private",
             rule_conflicts=[{"repo_rule": "a rule", "written_in": "CLAUDE.md", "overrules": "another"}],
             lizard_limits={"ccn": 10, "length": 50, "arguments": 4}, commit_attribution=True,
-            submodule_seconds_limit=600)
+            submodule_seconds_limit=600, docs_only=["**/*.md"])
         self.assertEqual([], problems_in(every_key))
 
     def test_names_each_key_the_writer_must_be_given_and_the_settings_lack(self):
@@ -154,7 +155,8 @@ class ProblemsInTests(unittest.TestCase):
     def test_says_what_each_key_must_hold_in_the_order_of_the_keys(self):
         wrong = stored_settings(lap_test_scope="some", worker_commands="make", slot_use=5, lap_limit=0, apps=[],
                                 glossary="/abs", adrs="../up", glossary_and_adrs="shared", rule_conflicts="none",
-                                lizard_limits=3, commit_attribution="yes", submodule_seconds_limit=0)
+                                lizard_limits=3, commit_attribution="yes", submodule_seconds_limit=0,
+                                docs_only="*.md")
 
         self.assertEqual(["lap_test_scope must be one of targeted, full",
                           "worker_commands must be a list of commands",
@@ -167,7 +169,8 @@ class ProblemsInTests(unittest.TestCase):
                           "rule_conflicts must be a list of conflicts",
                           "lizard_limits must be an object with ccn, length, arguments",
                           "commit_attribution must be true or false",
-                          "submodule_seconds_limit must be a number of seconds above zero or null"],
+                          "submodule_seconds_limit must be a number of seconds above zero or null",
+                          f"docs_only must be {GLOBS}"],
                          problems_in(wrong))
 
     def test_says_what_is_wrong_with_each_rule_conflict(self):
@@ -268,6 +271,28 @@ class ProblemsInTests(unittest.TestCase):
                          problems_of_entry(spec_command=5, spec_target=6, acceptance=None))
         self.assertEqual(["app 'tool' has a spec_command that is neither a command nor null"],
                          problems_of_entry(spec_command=5))
+
+    def test_says_an_apps_paths_must_be_globs_that_can_match_a_path_of_the_repo(self):
+        self.assertEqual([], problems_of_entry(paths=["tool/**", "*.sln"]))
+        self.assertEqual([], problems_of_entry(paths=None))
+        for paths in ("tool/**", [], [5], ["/abs/**"], ["../up/**"], ["./tool/**"], ["tool/"], [""]):
+            with self.subTest(paths=paths):
+                self.assertEqual([f"app 'tool' has paths that are neither {GLOBS} nor null"],
+                                 problems_of_entry(paths=paths))
+
+    def test_says_an_app_must_depend_on_other_apps_that_the_settings_hold(self):
+        self.assertEqual([], problems_of_entry(depends_on=["other"]))
+        self.assertEqual([], problems_of_entry(depends_on=None))
+        self.assertEqual(["app 'tool' depends on itself", "app 'tool' depends on 'ghost', and no app has that name"],
+                         problems_of_entry(depends_on=["tool", "ghost"]))
+        for names in ("other", [5], [""]):
+            with self.subTest(names=names):
+                self.assertEqual(["app 'tool' has a depends_on that is neither a list of app names nor null"],
+                                 problems_of_entry(depends_on=names))
+
+    def test_two_apps_may_depend_on_each_other(self):
+        self.assertEqual([], problems_in(stored_settings(apps=[stored_app(name="a", depends_on=["b"]),
+                                                               stored_app(name="b", depends_on=["a"])])))
 
     def test_says_what_is_wrong_with_the_hand_run_groups_of_an_app(self):
         group = {"name": "slow", "exclusion": "-m slow", "command": "pytest -m slow", "reason": "it is slow",
@@ -426,6 +451,12 @@ class SettingsFieldsTests(unittest.TestCase):
                        {"submodule_seconds_limit": "ten"}, {"submodule_seconds_limit": True}):
             with self.subTest(stored=stored):
                 self.assertIsNone(settings_with(**stored).submodule_seconds_limit)
+
+    def test_gives_the_docs_only_globs_and_none_when_the_settings_hold_none_or_hold_them_wrongly(self):
+        self.assertEqual(("**/*.md",), settings_with(docs_only=["**/*.md"]).docs_only)
+        for stored in ({}, {"docs_only": "**/*.md"}, {"docs_only": ["**/*.md", "/abs"]}):
+            with self.subTest(stored=stored):
+                self.assertEqual((), settings_with(**stored).docs_only)
 
     def test_takes_a_lizard_limit_the_settings_hold_wrongly_as_its_default(self):
         settings = settings_with(lizard_limits={"ccn": "ten", "length": 0, "arguments": 4})

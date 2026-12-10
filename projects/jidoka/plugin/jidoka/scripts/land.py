@@ -2,21 +2,25 @@
 """Lands a bead's branch on local main as one commit.
 
 Behind the merge lock, the script rebuilds the branch on main's head, runs
-the full suite on it, and squashes it to one commit with the message it was
-given. The full suite is every app's full-suite command in app order, worked
-out from the apps in the repo settings each time, and every command runs even
-after one fails. An app with no test command has no full-suite command, so
-before the full suite runs the script prints one line on stdout for each such
-app that the title or description of the bead, or of a bead it holds, names.
-The bead's recorded targeted tests must
-have passed, but they do not run again, because the full suite holds them.
-A bead whose diff reaches no app instead records that no app's targeted
-tests apply, with its reason, and the full suite still runs.
+the suites its diff needs, and squashes it to one commit with the message it
+was given. A suite is an app's full-suite command, worked out from the repo
+settings each time. suite_choice.py chooses the suites: those of the apps the
+diff reaches and of the apps that depend on them, or every suite when the
+settings cannot tell what the diff reaches. The chosen suites run in app
+order, and every one runs even after one fails. Before the first one starts,
+the script prints which suites run, which do not and why, and posts the same
+text as a comment on the bead. An app with no test command has no suite, so
+the script also prints one line on stdout for each such app that the title or
+description of the bead, or of a bead it holds, names.
+The bead's recorded targeted tests must have passed, and they do not run
+again. A bead whose diff reaches no app instead records that no app's
+targeted tests apply, with its reason, and landing still chooses its suites
+from the diff.
 The script fast-forwards main in the checkout that has main checked out,
 closes the bead with the commit's sha in the reason, and removes the bead's
 worktree and branch. It never pushes and never opens a pull request.
 
-The full suite leaves out the hand-run tests, the groups the apps in the repo
+Every suite leaves out the hand-run tests, the groups the apps in the repo
 settings list under hand_run. After exit 0, 4 or 5, a rerun that finds the branch
 already on main included, the script lists each group with its app, its
 reason and the command that runs it, after the rest of its output on the
@@ -38,7 +42,7 @@ Exit codes:
   4  main has the commit but a closing step failed. The sha is printed and
      the failed steps are named. Running the script again with the same
      arguments finds the branch already on main and repeats the closing steps.
-  5  the full suite failed on the rebased branch, and main is unchanged.
+  5  a suite failed on the rebased branch, and main is unchanged.
      Each failing command is printed with its exit code and output. The
      branch stays rebased on main, where the fix goes.
 """
@@ -57,10 +61,11 @@ from typing import TextIO
 
 import processes
 import settings_reader
-from commands import (COMMAND_TIMEOUT_SECONDS, CommandError, bd_list, capture, commit_from_file, head_of, metadata_of,
-                      read_bead, run, worktree_list)
+from commands import (COMMAND_TIMEOUT_SECONDS, CommandError, bd_list, capture, comment_from_file, commit_from_file,
+                      head_of, metadata_of, read_bead, run, worktree_list)
 from full_suite import FullSuiteFailed, run_full_suite
 from settings_reader import Settings
+from suite_choice import choose_suites
 
 LOCK_POLL_SECONDS = 0.1
 LOCK_UNRECORDED_SECONDS = 60
@@ -318,8 +323,11 @@ def squash_onto_main(bead: str, branch: str, worktree: Path, message: str, check
     refuse_overlapping_edits(branch, checkout)
     rebase_on_main(worktree)
     for app in settings.untested_apps_named_in(landed_work_texts(bead, checkout)):
-        print(f"No tests for {app}: it has no test command, so the full suite skips it.", flush=True)
-    run_full_suite(settings.full_suite(), worktree)
+        print(f"No tests for {app}: it has no test command, so landing runs no suite for it.", flush=True)
+    choice = choose_suites(settings, changed_paths("main", branch, checkout))
+    print(choice.account, flush=True)
+    comment_from_file(bead, choice.account, checkout, None)
+    run_full_suite(choice.commands, worktree)
     run(["git", "reset", "--soft", "main"], worktree, None)
     commit_landing(worktree, message, settings)
     run(["git", "merge", "--ff-only", branch], checkout, None)
