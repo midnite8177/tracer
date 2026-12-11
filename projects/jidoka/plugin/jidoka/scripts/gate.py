@@ -130,8 +130,9 @@ from gate_items import assumption, numbered_assumptions, outside_of
 from holdouts import HOLDOUTS_KEY, HoldoutsError
 from full_suite import FullSuiteFailed, run_full_suite
 from land import (FULL_SUITE_FAILED_EXIT_CODE, PARTLY_LANDED_EXIT_CODE, WAITING_ON_EDITS_EXIT_CODE, LandingError,
-                  WaitingOnEdits, acquire_lock, attempt, commit_landing, landing_settings, main_checkout, merge_lock,
-                  print_hand_run, refuse_bad_message, refuse_overlapping_edits, release_lock, subject)
+                  WaitingOnEdits, attempt, commit_landing, landing_settings, main_checkout, print_hand_run,
+                  refuse_bad_message, refuse_overlapping_edits, subject)
+from merge_lock import merge_locked
 from open_tasks import move_open_tasks
 from pass_support import PassError
 from report_text import tail_of
@@ -382,14 +383,10 @@ def merge(epic_id: str, message: str, home: Path, main_tree: Path) -> tuple[Land
     epic = epic_at_the_gate(epic_id, main_tree)
     refuse_bad_message(message, epic.id, checkout)
     settings = landing_settings(checkout, home)
-    lock = merge_lock(home)
-    acquire_lock(lock)
-    try:
+    with merge_locked(home, main_tree, epic.id, sys.stdout):
         sha = epic.landed or land_on_main(epic, message, settings, home, checkout, main_tree)
         landed = close_out(epic, message, sha, home, main_tree)
         return landed, settings
-    finally:
-        release_lock(lock)
 
 
 def turn_back(epic_id: str, refused: RebuildRefused, main_tree: Path) -> str:

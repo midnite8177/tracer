@@ -17,6 +17,7 @@ PLUGIN = fixture.PROJECT / "plugin" / "jidoka"
 sys.path.insert(0, str(PLUGIN / "scripts"))
 import heartbeat  # noqa: E402
 import lap_guard_record  # noqa: E402
+import merge_lock  # noqa: E402
 
 LAUNCHER = PLUGIN / "bin" / "jidoka-run"
 SCHEDULER = PLUGIN / "scripts" / "scheduler.py"
@@ -307,7 +308,7 @@ class GitWinsTests(ResumeCase):
 
 class MergeLockTests(ResumeCase):
     def lock(self) -> Path:
-        return self.home / "locks" / "merge.lock"
+        return merge_lock.lock_path(self.home, self.repo)
 
     def test_a_merge_lock_whose_holder_is_gone_is_cleared(self):
         self.stop_the_host()

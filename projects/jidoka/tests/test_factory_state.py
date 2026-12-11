@@ -19,6 +19,7 @@ PLUGIN = fixture.PROJECT / "plugin" / "jidoka"
 sys.path.insert(0, str(PLUGIN / "scripts"))
 
 import beater  # noqa: E402
+import merge_lock  # noqa: E402
 import processes  # noqa: E402
 import watcher_record  # noqa: E402
 
@@ -251,6 +252,45 @@ class ManagedEpicTests(FactoryStateCase):
         self.assertEqual("waiting", shown["state"])
         self.assertEqual(until, shown["next_step"]["wakes_at"])
         self.assertIn(time.strftime("%H:%M", time.localtime(until)), shown["next_step"]["text"])
+
+    def hold_the_lock(self, path: Path, held: object) -> None:
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(held), encoding="utf-8")
+
+    def test_an_epic_whose_merge_waits_for_the_merge_lock_names_the_holder_and_how_long_it_has_held_it(self):
+        task = self.new_task(self.epic, "Read the card")
+        landing = self.create("Print receipts", "--type=task")
+        lock = merge_lock.lock_path(self.home, self.repo)
+        self.hold_the_lock(lock, {"pid": os.getpid(), "bead": landing, "since": int(time.time()) - 56 * MINUTE})
+
+        with merge_lock.recorded_wait(lock, task):
+            shown, printed = self.state_of(self.epic), self.lines()
+            status = self.status()
+
+        self.assertEqual("waiting", shown["state"])
+        self.assertEqual("wait", shown["next_step"]["action"])
+        named = f"waiting for the merge lock, held for 56m by Print receipts ({landing}), process {os.getpid()}"
+        self.assertIn(named, shown["next_step"]["text"])
+        self.assertIn(named, printed)
+        self.assertIn(named, status)
+
+    def test_an_epic_whose_merge_waits_for_a_session_on_an_older_version_says_so(self):
+        self.hold_the_lock(merge_lock.shared_lock_path(self.home), os.getpid())
+
+        with merge_lock.recorded_wait(merge_lock.lock_path(self.home, self.repo), self.epic):
+            shown = self.state_of(self.epic)
+
+        self.assertEqual("waiting", shown["state"])
+        self.assertIn(f"process {os.getpid()} of a session on an older jidoka", shown["next_step"]["text"])
+
+    def test_an_epic_that_does_not_wait_for_a_held_merge_lock_is_running(self):
+        lock = merge_lock.lock_path(self.home, self.repo)
+        self.hold_the_lock(lock, {"pid": os.getpid(), "bead": "shop-1", "since": int(time.time())})
+
+        with merge_lock.recorded_wait(lock, "shop-of-another-epic"):
+            shown = self.state_of(self.epic)
+
+        self.assertEqual("running", shown["state"])
 
     def test_an_epic_with_a_stale_heartbeat_is_stopped_and_says_to_run_the_factory(self):
         self.write_beat(self.epic, 10 * MINUTE, test_status.MANAGER_SESSION)

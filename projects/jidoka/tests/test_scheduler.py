@@ -22,8 +22,10 @@ SCHEDULER = PLUGIN / "scripts" / "scheduler.py"
 HANDOFF = PLUGIN / "scripts" / "handoff.py"
 RULES = PLUGIN / "scripts" / "rules.py"
 MERGE_GATE = PLUGIN / "scripts" / "merge_gate.py"
+FACTORY_STATE = PLUGIN / "scripts" / "factory_state.py"
 SAVED_PRICE_PAGES = HERE / "fixtures" / "pricing"
 sys.path.insert(0, str(PLUGIN / "scripts"))
+import merge_lock  # noqa: E402
 import tidy  # noqa: E402
 
 BUILT_TEXT = "built\n" * tidy.MIN_CHANGED_LINES
@@ -2767,7 +2769,7 @@ class EpicBranchMovesBeforeTheGateTests(SchedulerCase):
             self):
         lap = self.open_one_lap()
         self.commit_in(lap.worktree, "card.txt", "built\n")
-        lock = self.home / "locks" / "merge.lock"
+        lock = merge_lock.lock_path(self.home, self.repo)
         lock.parent.mkdir(parents=True, exist_ok=True)
         lock.write_text(f"{os.getpid()}\n", encoding="utf-8")
         self.addCleanup(lambda: lock.unlink(missing_ok=True))
@@ -2782,6 +2784,7 @@ class EpicBranchMovesBeforeTheGateTests(SchedulerCase):
             line = ""
             while "waiting for the merge lock" not in line:
                 line = lines.get(timeout=LOCK_LINE_SECONDS)
+            state = self.launch(FACTORY_STATE)
             moved = self.commit_on_epic_branch(lap.epic_branch, "other.txt", "other lap\n")
             lock.unlink()
             out = process.stdout.read()
@@ -2790,6 +2793,8 @@ class EpicBranchMovesBeforeTheGateTests(SchedulerCase):
             process.kill()
             process.wait()
 
+        self.assertIn("next: Nothing to do. The factory is waiting for the merge lock, held for", state.stdout)
+        self.assertIn(f"process {os.getpid()}", state.stdout)
         self.assertEqual(0, process.returncode)
         self.assertEqual([], self.lap_actions(json.loads(out)))
         self.assertEqual(["-k test_card", "-k test_card"], self.runs_of(lap.task))

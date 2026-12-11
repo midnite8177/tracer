@@ -18,6 +18,9 @@ import jidoka_fixture as fixture  # noqa: E402
 PLUGIN = fixture.PROJECT / "plugin" / "jidoka"
 LAUNCHER = PLUGIN / "bin" / "jidoka-run"
 LAND = PLUGIN / "scripts" / "land.py"
+sys.path.insert(0, str(PLUGIN / "scripts"))
+
+import merge_lock  # noqa: E402
 
 MESSAGE = "Add the greeting\n\nThe greeting is printed once at startup."
 DIRTY_EXIT_CODE = 3
@@ -25,7 +28,6 @@ PARTLY_LANDED_EXIT_CODE = 4
 FULL_SUITE_FAILED_EXIT_CODE = 5
 LOCK_LINE_SECONDS = 30
 LANDING_TIMEOUT_SECONDS = 120
-LOCK = "locks/merge.lock"
 
 RUNNER = """\
 import sys
@@ -36,13 +38,15 @@ sys.exit(int(sys.argv[2]))
 """
 
 SUITE_RUNNER = """\
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 folder, suite = Path(sys.argv[1]), sys.argv[2]
 tree = Path.cwd()
 with open(folder / f"{tree.name}.log", "a", encoding="utf-8") as log:
     log.write(json.dumps({"suite": suite, "args": sys.argv[3:], "cwd": str(tree),
                           "files": sorted(os.listdir(tree))}) + "\\n")
+while (folder / f"hold-{suite}-{tree.name}").exists():
+    time.sleep(0.05)
 code_file = folder / f"exit-{suite}-{tree.name}"
 code = int(code_file.read_text(encoding="utf-8")) if code_file.exists() else 0
 print(f"{suite} suite output {code}")
@@ -228,13 +232,20 @@ class LandingCase(unittest.TestCase):
         self.assertTrue(bead.worktree.is_dir())
         self.assertIn(bead.branch, git(self.repo, "branch", "--list"))
         self.assertEqual("open", self.shown(bead.id)["status"])
-        self.assertFalse((self.home / LOCK).exists())
+        self.assertFalse(merge_lock.lock_path(self.home, self.repo).exists())
 
     def main_count(self) -> int:
         return int(git(self.repo, "rev-list", "--count", "main"))
 
     def fail_suite(self, bead: Bead, suite: str, exit_code: int) -> None:
         (self.suite_runs / f"exit-{suite}-{bead.worktree.name}").write_text(str(exit_code), encoding="utf-8")
+
+    def hold_suite(self, bead: Bead, suite: str) -> None:
+        """Makes the suite run on in the bead's worktree until `let_suite_go`."""
+        (self.suite_runs / f"hold-{suite}-{bead.worktree.name}").touch()
+
+    def let_suite_go(self, bead: Bead, suite: str) -> None:
+        (self.suite_runs / f"hold-{suite}-{bead.worktree.name}").unlink(missing_ok=True)
 
     def suite_runs_of(self, bead: Bead) -> list[dict]:
         log = self.suite_runs / f"{bead.worktree.name}.log"
@@ -987,7 +998,7 @@ class MergeLockAndRecoveryTests(LandingCase):
     def test_a_second_landing_waits_on_the_merge_lock_until_the_first_finishes(self):
         bead = self.new_bead("pass")
         head = git(self.repo, "rev-parse", "main")
-        lock = self.home / LOCK
+        lock = merge_lock.lock_path(self.home, self.repo)
         lock.parent.mkdir(parents=True, exist_ok=True)
         lock.write_text(f"{os.getpid()}\n", encoding="utf-8")
         self.addCleanup(lambda: lock.unlink(missing_ok=True))
@@ -1015,7 +1026,7 @@ class MergeLockAndRecoveryTests(LandingCase):
         head = git(self.repo, "rev-parse", "main")
         gone = subprocess.Popen([sys.executable, "-c", "pass"])
         gone.wait()
-        lock = self.home / LOCK
+        lock = merge_lock.lock_path(self.home, self.repo)
         lock.parent.mkdir(parents=True, exist_ok=True)
         lock.write_text(f"{gone.pid}\n", encoding="utf-8")
         self.addCleanup(lambda: lock.unlink(missing_ok=True))
@@ -1040,7 +1051,7 @@ class MergeLockAndRecoveryTests(LandingCase):
         self.assertIn(sha, first.stdout)
         self.assertIn("bd close", first.stderr)
         self.assertEqual("open", self.shown(bead.id)["status"])
-        self.assertFalse((self.home / LOCK).exists())
+        self.assertFalse(merge_lock.lock_path(self.home, self.repo).exists())
 
         self.bd_in_front = None
         second = self.land(bead, MESSAGE)

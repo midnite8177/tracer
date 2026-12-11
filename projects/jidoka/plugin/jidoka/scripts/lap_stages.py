@@ -111,7 +111,7 @@ from commands import (HUMAN_LABEL, SCRATCH_FOLDER, CommandError, capture, commen
 from epic_branch import EpicBranchMoved, branch_head, checked_out_branch
 from lap_outcomes import BLOCKED, DONE, NO_CHANGE, SchedulerError
 from lap_record import APP_CHECK, BRIEF_PREFIX, BUILD, FULL_TRACK, INTERRUPTED, MERGE, SPEC_CHECK, Lap, words
-from land import merge_locked
+from merge_lock import merge_locked
 from worktrees import stage_without_scratch
 
 RESEARCH_BRIEF = "research-brief.md"
@@ -465,7 +465,7 @@ def abandon_rebase(lap: Lap) -> None:
         capture(["git", "rebase", "--abort"], lap.worktree, env_as_factory())
 
 
-def rebase_onto_epic_head(lap: Lap, epic_head: str, home: Path) -> list[str]:
+def rebase_onto_epic_head(lap: Lap, epic_head: str, home: Path, main_tree: Path) -> list[str]:
     """Rebases the lap branch onto the epic head under the merge lock, so a lap that starts from the work left behind
     starts on the epic branch as it is now. Returns the conflicting files, empty when the lap already held the epic
     head or the rebase went through.
@@ -476,7 +476,7 @@ def rebase_onto_epic_head(lap: Lap, epic_head: str, home: Path) -> list[str]:
     """
     if merge_gate.contains(epic_head, "HEAD", lap.worktree):
         return []
-    with merge_locked(home):
+    with merge_locked(home, main_tree, lap.task, sys.stderr):
         return rebase_keeping_uncommitted_work(lap, epic_head)
 
 

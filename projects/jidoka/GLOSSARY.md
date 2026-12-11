@@ -190,6 +190,16 @@ The last stage of a lap, a script with no model in it that merges the
 task into the epic branch only when the lap's record supports it.
 _Avoid_: Land, merge agent, approval
 
+**Merge lock**:
+The lock a landing, the merge gate and every other move of an epic branch
+take before they move a branch. Each repo has one, which all its worktrees
+share, so work in one repo waits in line and two repos never wait for each
+other. The lock names the bead or epic that holds it and since when. A lock
+whose process is gone is cleared by the next taker in the same repo. Sessions
+on jidoka 0.1.79 and older take one lock for every repo, and a taker waits
+for that one too while its process lives.
+_Avoid_: Queue, mutex, landing lock
+
 **Protected path**:
 A path that no lap but the spec task's may change: any path inside an
 app's acceptance folder, as the repo settings name it. The lap mod refuses
@@ -635,11 +645,12 @@ The one state of an epic the factory holds, with the one next step the human
 can act on. It is running, when a manager works it; waiting, when a live
 watcher waits and the factory carries on by itself (on Antigravity, a live
 beater counts as the watcher while no lap runs and T3 shows no run in the
-manager's thread); waiting on you, when the
+manager's thread), or when a merge of the epic waits for the merge lock, and
+the next step then names the lock's holder; waiting on you, when the
 epic carries the human label, or a task does while a manager's heartbeat is
 fresh and a live watcher waits, for a question, the acceptance gate or a
 budget park; or stopped, when no manager runs it. It follows from the
-epic's heartbeat, its watcher record and the human label. Answering wakes the
+epic's heartbeat, its watcher record, the merge lock and the human label. Answering wakes the
 factory only when a live watcher's record lists the bead that was answered;
 otherwise the human runs `/jidoka:factory` after the answer. The factory state
 script prints it.

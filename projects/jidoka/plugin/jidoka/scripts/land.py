@@ -27,9 +27,9 @@ reason and the command that runs it, after the rest of its output on the
 same stream, so the human can run them. It lists nothing when no app has a
 group.
 
-The merge lock is a file that holds the id of the process that took it.
-A landing that finds the lock held by a process that is gone, such as one
-killed partway, clears it and takes it.
+The merge lock is the repo's own, as merge_lock.py says, so a landing in
+another repo never holds this one up. A landing that finds the lock held by a
+process that is gone, such as one killed partway, clears it and takes it.
 
 Exit codes:
   0  landed and closed.
@@ -49,26 +49,21 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
-import os
 import re
 import sys
-import time
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-import processes
 import settings_reader
 from commands import (COMMAND_TIMEOUT_SECONDS, CommandError, bd_list, capture, comment_from_file, commit_from_file,
                       head_of, metadata_of, read_bead, run, worktree_list)
 from full_suite import FullSuiteFailed, run_full_suite
+from merge_lock import merge_locked
 from settings_reader import Settings
 from suite_choice import choose_suites
 
-LOCK_POLL_SECONDS = 0.1
-LOCK_UNRECORDED_SECONDS = 60
 WAITING_ON_EDITS_EXIT_CODE = 3
 PARTLY_LANDED_EXIT_CODE = 4
 FULL_SUITE_FAILED_EXIT_CODE = 5
@@ -89,93 +84,6 @@ class Landed:
     """The commit that is on main, and the closing steps that did not succeed."""
     sha: str
     failed_steps: list[str]
-
-
-def recorded_holder(lock: Path) -> int | None:
-    try:
-        return int(lock.read_text(encoding="utf-8").strip())
-    except (OSError, ValueError):
-        return None
-
-
-def lock_holder(lock: Path) -> str:
-    holder = recorded_holder(lock)
-    return f"held by process {holder}" if holder is not None else "holder not recorded"
-
-
-def clear_dead_lock(lock: Path, now: float) -> str | None:
-    """Removes the lock when its holder is gone, and returns a line saying so; None when it is free or held.
-
-    The lock file holds the id of the process that took it, and that process may have been killed before it could
-    remove the file. A file with no readable id is dead once it is older than LOCK_UNRECORDED_SECONDS, which is longer
-    than a live holder needs to write its id. The id is read again just before the removal, so a lock that another
-    waiter took over in the meantime stays."""
-    holder = recorded_holder(lock)
-    if holder is None:
-        try:
-            if now - lock.stat().st_mtime <= LOCK_UNRECORDED_SECONDS:
-                return None
-        except OSError:
-            return None
-    elif processes.is_alive(holder):
-        return None
-    if recorded_holder(lock) != holder:
-        return None
-    lock.unlink(missing_ok=True)
-    who = f"process {holder}" if holder is not None else "a process that recorded no id"
-    return f"the merge lock at {lock} was held by {who}, which is gone, so it is cleared"
-
-
-def merge_lock(home: Path) -> Path:
-    """The one lock that landing and the merge gate take before they move a branch."""
-    return home / "locks" / "merge.lock"
-
-
-def take_lock(lock: Path, waiting_on: TextIO) -> None:
-    """Creates the lock file exclusively, polling until the holder removes it or is gone, and says once on
-    `waiting_on` that it waits. A lock whose holder is gone is cleared, with a line on `waiting_on` that says so."""
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    announced = False
-    while True:
-        try:
-            descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            cleared = clear_dead_lock(lock, time.time())
-            if cleared is not None:
-                print(cleared, file=waiting_on, flush=True)
-                continue
-            if not announced:
-                print(f"waiting for the merge lock at {lock}, {lock_holder(lock)}", file=waiting_on, flush=True)
-                announced = True
-            time.sleep(LOCK_POLL_SECONDS)
-            continue
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(f"{os.getpid()}\n")
-        return
-
-
-def acquire_lock(lock: Path) -> None:
-    """Takes the lock, saying on stdout that it waits, as the landing script's output allows."""
-    take_lock(lock, sys.stdout)
-
-
-def release_lock(lock: Path) -> None:
-    try:
-        lock.unlink()
-    except FileNotFoundError:
-        pass
-
-
-@contextmanager
-def merge_locked(home: Path) -> Iterator[None]:
-    """Holds the merge lock for the block. It says on stderr that it waits, because a caller that prints a JSON
-    document on stdout must not have a line in it."""
-    lock = merge_lock(home)
-    take_lock(lock, sys.stderr)
-    try:
-        yield
-    finally:
-        release_lock(lock)
 
 
 def main_checkout(repo: Path) -> Path:
@@ -391,14 +299,14 @@ def main() -> int:
         checkout = main_checkout(args.repo)
         refuse_bad_message(args.message, args.bead, checkout)
         settings = landing_settings(checkout, args.jidoka_home)
-    except (LandingError, CommandError) as error:
+        main_tree = settings_reader.main_worktree(checkout, COMMAND_TIMEOUT_SECONDS)
+    except (LandingError, CommandError, settings_reader.SettingsError) as error:
         print(f"land: {error}", file=sys.stderr)
         return 1
 
-    lock = merge_lock(args.jidoka_home)
-    acquire_lock(lock)
     try:
-        landed = land(args.bead, args.branch, args.worktree, args.message, checkout, settings)
+        with merge_locked(args.jidoka_home, main_tree, args.bead, sys.stdout):
+            landed = land(args.bead, args.branch, args.worktree, args.message, checkout, settings)
     except WaitingOnEdits as waiting:
         print(f"land: {waiting}. Main is unchanged. Commit or set aside:")
         for name in waiting.files:
@@ -414,8 +322,6 @@ def main() -> int:
     except (LandingError, CommandError) as error:
         print(f"land: {error}", file=sys.stderr)
         return 1
-    finally:
-        release_lock(lock)
     print(landed.sha)
     if landed.failed_steps:
         print("land: main has the commit, but these steps failed. Run the same command again to repeat them.",

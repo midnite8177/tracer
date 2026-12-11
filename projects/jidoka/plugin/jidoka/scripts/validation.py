@@ -249,7 +249,7 @@ def run_suite(epic: str, branch: str, settings: Settings, home: Path, main_tree:
         spec_run = NO_SPECS
         if all(each.passed for each in runs):
             spec_run = validation_specs.run_all(spec_jobs, epic, worktree, home, main_tree)
-        move_epic_branch(branch, epic_head, merged_head, home, main_tree)
+        move_epic_branch(epic, branch, epic_head, merged_head, home, main_tree)
     except BaseException:
         remove_worktree(worktree, main_tree)
         raise

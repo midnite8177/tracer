@@ -11,6 +11,8 @@ import os
 import time
 
 NOW_VARIABLE = "JIDOKA_NOW"
+SECONDS_PER_MINUTE = 60
+SECONDS_PER_HOUR = 3600
 
 
 def _stand_in() -> int | None:
@@ -51,3 +53,15 @@ def from_environment() -> Clock:
 def now() -> int:
     """The current second since the epoch, for a script that never waits."""
     return from_environment().now()
+
+
+def minutes(seconds: int) -> str:
+    return f"{seconds // SECONDS_PER_MINUTE}m"
+
+
+def age(seconds: int) -> str:
+    if seconds < SECONDS_PER_MINUTE:
+        return f"{seconds}s"
+    if seconds < SECONDS_PER_HOUR:
+        return minutes(seconds)
+    return f"{seconds // SECONDS_PER_HOUR}h{seconds % SECONDS_PER_HOUR // SECONDS_PER_MINUTE:02d}m"

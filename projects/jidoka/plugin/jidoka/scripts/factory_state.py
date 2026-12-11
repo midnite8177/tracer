@@ -7,11 +7,14 @@ Run it from inside any checkout of the repo. It needs no host: it reads the bead
 heartbeat when that heartbeat records the session in $JIDOKA_SESSION_ID, as heartbeat.stop says, so the states it
 prints read the epic as stopped though the host stays open. One bd list gives
 every epic and task with the labels and metadata that the states read, so the number of bd calls does not grow with
-the epics. Only a bead that carries the human label costs one more call, for its comments. For each open epic with the
+the epics. Only a bead that carries the human label costs one more call, for its comments, and so does an epic that
+waits for the merge lock, for the title of the bead that holds it. For each open epic with the
 `factory` label it works out one of four states:
   running         the heartbeat is fresh and no watcher waits: a manager works the epic. Nothing to do.
   waiting         the heartbeat is fresh, a live watcher waits, and no bead waits on the human: the factory carries
-                  on by itself at the end of its pause, on a new task, on a merged task or on room that frees.
+                  on by itself at the end of its pause, on a new task, on a merged task or on room that frees. Also
+                  when the heartbeat is fresh and a merge of the epic waits for the repo's merge lock
+                  (merge_lock.py): the next step then names the bead or epic that holds the lock and for how long.
   waiting-on-you  the epic carries the human label, as at the acceptance gate or after a question or a budget park,
                   or the heartbeat is fresh, a live watcher waits and a task carries it. Whether the factory goes on
                   by itself when the human answers is in the next step.
@@ -65,6 +68,7 @@ from pathlib import Path
 import beater
 import clock
 import heartbeat
+import merge_lock
 import pause
 import park
 import routes
@@ -241,6 +245,10 @@ def step_for_a_waiting_epic(shown: dict, now: int) -> NextStep:
                          f"pause ends, and sooner {sooner}.", held_pause.until)
 
 
+def step_for_a_lock_wait(lock_wait: str) -> NextStep:
+    return NextStep.wait(f"Nothing to do. The factory is {lock_wait}. It goes on by itself when the lock is free.", None)
+
+
 def holds_open_lap(task: dict) -> bool:
     """True when the task's metadata records a lap that is not at rest: a stage, and not parked, blocked or
     interrupted."""
@@ -282,10 +290,13 @@ def state_of_epic(shown: dict, tasks: list[dict], home: Path, main_tree: Path, n
     stopped = not has_manager and not is_labeled_for_human(shown)
     held = waiting_on(shown, tasks, frozenset() if stopped else listed, main_tree)
     task_waits = watched and has_manager and any(is_labeled_for_human(task) for task in tasks)
+    lock_wait = merge_lock.wait_of({str(bead["id"]) for bead in [shown, *tasks]}, home, main_tree, now)
     if is_labeled_for_human(shown) or task_waits:
         state, step = State.WAITING_ON_YOU, step_for_you(epic, held, fresh_age, now)
     elif stopped:
         state, step = State.STOPPED, step_for_a_stopped_epic(held)
+    elif lock_wait is not None:
+        state, step = State.WAITING, step_for_a_lock_wait(lock_wait)
     elif watched:
         state, step = State.WAITING, step_for_a_waiting_epic(shown, now)
     else:

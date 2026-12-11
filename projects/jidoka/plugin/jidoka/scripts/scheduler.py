@@ -218,6 +218,7 @@ import launcher
 import ledger
 import lap_stages
 import merge_gate
+import merge_lock
 import notify
 import park
 import pass_ledger
@@ -385,16 +386,16 @@ def close_merged_lap(lap: Lap, sha: str, epic_branch: str, epic: str, main_tree:
     caps.note_merge(epic, main_tree)
 
 
-def resume_laps(epic: Epic, now: int, home: Path, main_tree: Path) -> set[str]:
+def resume_laps(epic: Epic, home: Path, main_tree: Path) -> set[str]:
     """Brings a stopped factory's records and machine in line with git; returns the tasks whose laps it ended
     interrupted.
 
-    It clears the merge lock of a dead holder and drops the records of lost worktrees. Each open lap at a
+    It clears the repo's merge lock when its holder is dead and drops the records of lost worktrees. Each open lap at a
     worker stage that the human's brake does not hold is checked against git: a lap git shows merged closes its
     task, and any other ends interrupted, after its orphan workers stop and a rebase it left half done is
     abandoned, so the task is ready for a new lap on its worktree and branch.
     """
-    cleared = resume.clear_dead_merge_lock(home, now)
+    cleared = merge_lock.clear_dead(home, main_tree)
     if cleared is not None:
         print(f"scheduler: {cleared}", file=sys.stderr)
     resume.prune_worktrees(main_tree)
@@ -564,7 +565,7 @@ def next_moves(bead: str, home: Path, main_tree: Path, rebuilds: list[Lap], rest
     resumed: set[str] = set()
     if restarting:
         wait_out_a_fresh_heartbeat(epic.id, heartbeat.session_of_environment(), home, the_clock)
-        resumed = resume_laps(epic, the_clock.now(), home, main_tree)
+        resumed = resume_laps(epic, home, main_tree)
         epic = checked_epic(bead, settings, main_tree)
     now = the_clock.now()
     checked = read_reserves(epic, laps_going_back(open_laps_of(epic), rebuilds, restarting), settings, home, main_tree,

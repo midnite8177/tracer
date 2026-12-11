@@ -5,7 +5,8 @@ Run it from inside any checkout of the repo. It needs no host: it reads the bead
 heartbeat files in the jidoka home, and changes nothing. For each open epic with the `factory` label it prints
 a heading with the epic's state (running, parked or at the acceptance gate), and for a running epic the age of
 its heartbeat, as heartbeat.py writes it, or that there is none. It also says when the epic's brake is on, and while the epic's pause waits, its cause, the wait left and the
-retries so far (JIDOKA_NOW stands in for the clock, as clock.py says). A
+retries so far (JIDOKA_NOW stands in for the clock, as clock.py says). While a merge of the epic waits for the repo's
+merge lock, a line names the bead or epic that holds the lock and how long it has held it, as merge_lock.py says. A
 table follows with one row for each task of the epic:
   lap    the lap's number, or - for a task with no lap yet.
   stage  the lap's stage; merged for a closed task, and no lap yet for an open one with no lap.
@@ -37,31 +38,19 @@ import caps
 import clock
 import heartbeat
 import lap_record
+import merge_lock
 import pause
 import rules
 import settings_reader
 import slots
+from clock import age, minutes
 from commands import COMMAND_TIMEOUT_SECONDS, FACTORY_LABEL, CommandError, NotAWholeNumber, labels_of, metadata_of
 from epic_reader import CLOSED, EpicReadError, read_epic
 from epics import EpicsError, epics_of, is_closed, state_of
 from lap_outcomes import SchedulerError
 
-SECONDS_PER_MINUTE = 60
-SECONDS_PER_HOUR = 3600
 NO_VALUE = "-"
 COLUMNS = ("task", "lap", "stage", "tries", "time")
-
-
-def minutes(seconds: int) -> str:
-    return f"{seconds // SECONDS_PER_MINUTE}m"
-
-
-def age(seconds: int) -> str:
-    if seconds < SECONDS_PER_MINUTE:
-        return f"{seconds}s"
-    if seconds < SECONDS_PER_HOUR:
-        return minutes(seconds)
-    return f"{seconds // SECONDS_PER_HOUR}h{seconds % SECONDS_PER_HOUR // SECONDS_PER_MINUTE:02d}m"
 
 
 def tries_of(metadata: dict, stage: str) -> str:
@@ -116,7 +105,11 @@ def epic_lines(epic: dict, home: Path, main_tree: Path, now: int) -> list[str]:
     brake = caps.brake_of(epic)
     if brake.is_on:
         lines.append(f"  brake on at the {brake.stage}: {brake.laps} laps in a row parked there")
-    return lines + table(read_epic(epic, main_tree).task_beads, rules.of_epic(epic), now)
+    tasks = read_epic(epic, main_tree).task_beads
+    lock_wait = merge_lock.wait_of({str(bead["id"]) for bead in [epic, *tasks]}, home, main_tree, now)
+    if lock_wait is not None:
+        lines.append(f"  {lock_wait}")
+    return lines + table(tasks, rules.of_epic(epic), now)
 
 
 def slot_lines(home: Path, now: int) -> list[str]:

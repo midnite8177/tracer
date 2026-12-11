@@ -23,7 +23,6 @@ from commands import FACTORY_LABEL, bd_list, bd_show, is_labeled_for_human, meta
 from epic_branch import branch_head
 from epic_reader import EPIC_TYPE, read_epic
 from epics import is_running
-from land import clear_dead_lock, merge_lock
 from merge_gate import contains
 
 FACTORY_COMMAND = "/jidoka:factory"
@@ -40,11 +39,6 @@ class StoppedEpic:
         plural = "task" if self.open_tasks == 1 else "tasks"
         return (f"jidoka: {self.title} ({self.id}) stopped with {self.open_tasks} open {plural} left. "
                 f"Resume it with {FACTORY_COMMAND} {self.id}")
-
-
-def clear_dead_merge_lock(home: Path, now: float) -> str | None:
-    """Removes the merge lock when its holder is gone, and returns a line saying so; None when nothing was cleared."""
-    return clear_dead_lock(merge_lock(home), now)
 
 
 def stop_orphans(worktree: Path) -> list[int]:

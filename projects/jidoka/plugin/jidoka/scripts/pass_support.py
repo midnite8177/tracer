@@ -7,6 +7,7 @@ module, and this module holds no key.
 """
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -18,8 +19,8 @@ from commands import (HUMAN_LABEL, SCRATCH_FOLDER, NotAWholeNumber, capture, com
                       env_as_factory, head_of, metadata_of, run, set_metadata, unset_metadata)
 from epic_branch import (EditedCheckout, EpicBranchLeftTheHead, fast_forward, refuse_edited_checkout,
                          required_head)
-from land import merge_locked
 from merge_gate import is_protected, protected_folders
+from merge_lock import merge_locked
 from settings_reader import Settings
 from worktrees import added_since_head, cut_detached, remove_worktree, stage_without_scratch, stage_worktree
 
@@ -256,7 +257,7 @@ def settle_keeping_the_allowed_paths(found: StageToRun, check: Callable[[list[st
 
 
 def settle_commit(found: StageToRun, committed: Committed, home: Path, main_tree: Path) -> Committed:
-    move_epic_branch(found.branch, found.head, committed.head, home, main_tree)
+    move_epic_branch(found.epic, found.branch, found.head, committed.head, home, main_tree)
     remove_worktree(found.worktree, main_tree)
     return committed
 
@@ -316,11 +317,11 @@ def refuse_what_the_stage_may_not_change(changes: Changes, stage: Stage) -> None
                         f"{', '.join(changes.stray)}, so nothing was written")
 
 
-def move_epic_branch(branch: str, old: str, new: str, home: Path, main_tree: Path) -> None:
-    """Fast-forwards the epic branch from old to new under the merge lock, bringing the main checkout along."""
+def move_epic_branch(epic: str, branch: str, old: str, new: str, home: Path, main_tree: Path) -> None:
+    """Fast-forwards the epic's branch from old to new under the merge lock, bringing the main checkout along."""
     if old == new:
         return
-    with merge_locked(home):
+    with merge_locked(home, main_tree, epic, sys.stderr):
         try:
             refuse_edited_checkout(branch, main_tree)
         except EditedCheckout as edited:

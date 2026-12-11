@@ -69,8 +69,8 @@ from commands import (COMMAND_TIMEOUT_SECONDS, CommandError, bd_show, capture, e
 from epic_branch import (EditedCheckout, EpicBranchLeftTheHead, EpicBranchMoved, branch_head, fast_forward,
                          refuse_edited_checkout, required_head)
 from epic_reader import BRANCH_KEY, recorded_branch
-from land import LandingError, acquire_lock, attempt, changed_paths, check_recorded, merge_lock, recorded_tests, \
-    release_lock
+from land import LandingError, attempt, changed_paths, check_recorded, recorded_tests
+from merge_lock import merge_locked
 
 EPIC_BRANCH_MOVED_EXIT_CODE = 3
 PARTLY_MERGED_EXIT_CODE = 4
@@ -171,9 +171,7 @@ def close_task(lap: LapToMerge, reason: str, recording: list[str], main_tree: Pa
 
 
 def merge(lap: LapToMerge, settings: settings_reader.Settings, home: Path, main_tree: Path) -> Merged:
-    lock = merge_lock(home)
-    acquire_lock(lock)
-    try:
+    with merge_locked(home, main_tree, lap.task, sys.stdout):
         epic_head = required_head(lap.epic_branch, main_tree, GateRefused)
         lap_head = branch_head(lap.branch, main_tree)
         if lap_head is None:
@@ -184,8 +182,6 @@ def merge(lap: LapToMerge, settings: settings_reader.Settings, home: Path, main_
         except EpicBranchLeftTheHead as left:
             raise EpicBranchMoved(f"{left} while the gate checked the lap") from left
         return close_out(lap, lap_head, main_tree)
-    finally:
-        release_lock(lock)
 
 
 def lap_of(task: str, main_tree: Path) -> LapToMerge:

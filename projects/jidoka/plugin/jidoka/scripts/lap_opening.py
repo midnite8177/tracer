@@ -59,7 +59,7 @@ def open_workspace(lap: Lap, epic_head: str, home: Path, main_tree: Path) -> lis
     """Makes the lap's worktree, or brings the one it reuses onto the epic head, and returns the files that conflict
     with the epic branch, empty when none does."""
     make_worktree(Workspace(lap.branch, lap.worktree, epic_head), home, main_tree)
-    conflicted = lap_stages.rebase_onto_epic_head(lap, epic_head, home)
+    conflicted = lap_stages.rebase_onto_epic_head(lap, epic_head, home, main_tree)
     private_docs.share(main_tree, lap.worktree.resolve(), home)
     lap.scratch.mkdir(exist_ok=True)
     return conflicted

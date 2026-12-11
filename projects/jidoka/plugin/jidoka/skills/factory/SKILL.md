@@ -64,11 +64,24 @@ echo of a script's output. The events and their lines:
 - a lap blocked: `<task> blocked: <why>`
 - the factory paused: `<epic-id> paused: <cause>, retrying in <minutes> minutes`
 - nothing can run yet: `<epic-id>: waiting`
+- a merge waits for the merge lock: `<epic-id>: <the epic's next: line>`
 - nothing left to run: `<epic-id>: nothing left to run`
 - the closing line: the epic's next step, as below
 
 A refusal is not an event. Show the script's message verbatim, then write the
 closing line and stop.
+
+### The merge lock line
+
+A `scheduler.py` call that merges can wait a long time for the repo's merge
+lock, and it says so only in its own output file. So each time you end a
+turn while a `scheduler.py` call of yours still runs in the background, run
+`factory_state.py --jidoka-home ...` as the last command. When your epic's
+`next:` line names the merge lock, write the merge lock event line with that
+line, word for word and without the `next:` label. It names the bead or epic
+that holds the lock and how long it has held it. Never write a bare
+`<epic-id>: waiting` for such a wait. When the line does not name the merge
+lock, write nothing for it.
 
 ### The closing line
 

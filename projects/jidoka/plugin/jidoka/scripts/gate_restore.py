@@ -198,7 +198,7 @@ def commit_restore(removal: Removal, text: str, at: EpicHead, home: Path, main_t
         run(["git", "add", "--", removal.file], path, None)
         run(["git", "commit", "--quiet", "--message", f"Restore {removal.test}"], path, None)
         restored = head_of("HEAD", path) or at.head
-        move_epic_branch(at.branch, at.head, restored, home, main_tree)
+        move_epic_branch(at.epic, at.branch, at.head, restored, home, main_tree)
     finally:
         remove_worktree(path, main_tree)
     return restored
